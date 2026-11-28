@@ -1098,7 +1098,6 @@ fn check_declared(
     links_read?;
     let mut findings = checker.findings;
     findings.extend(checker.unread.into_values().map(Unread::into_finding));
-    findings.extend(unsupported_documents(repos)?);
     Ok(findings)
 }
 
@@ -1909,59 +1908,6 @@ fn adapter_snapshots<'r>(
         ("base", &repo.checkouts[BASE], adapters::Build::Allowed),
         ("head", &repo.checkouts[HEAD], adapters::Build::Allowed),
     ]
-}
-
-/// A warning for each service document Lemma cannot read operations from:
-/// Swagger 2.0, which describes no operation Lemma would check, so calls to
-/// it would pass unchecked.
-fn unsupported_documents(repos: &BTreeMap<String, Repo>) -> Result<Vec<Finding>, GraphError> {
-    let documents = repos.iter().flat_map(|(name, repo)| {
-        repo.files[HEAD]
-            .services
-            .iter()
-            .flat_map(move |(service, found)| {
-                found
-                    .exports
-                    .openapi
-                    .iter()
-                    .map(move |document| (name, repo, service, document))
-            })
-    });
-    let mut warnings = Vec::new();
-    for (name, repo, service, document) in documents {
-        if !is_swagger(&repo.checkouts[HEAD], document)? {
-            continue;
-        }
-        warnings.push(Finding {
-            severity: Severity::Warning,
-            link: format!("{name}:{service}"),
-            check: "document".to_owned(),
-            message: format!(
-                "{document} is Swagger 2.0, which Lemma does not read, so calls to its operations are not checked; convert it to OpenAPI 3"
-            ),
-            introduced: false,
-            affects: Vec::new(),
-            allowed: None,
-            values: BTreeMap::new(),
-            derivation: None,
-            description_name: None,
-        });
-    }
-    Ok(warnings)
-}
-
-/// Whether a document is Swagger 2.0; its start is looked at before the
-/// whole is parsed.
-fn is_swagger(checkout: &Checkout, document: &str) -> Result<bool, GraphError> {
-    let Some(text) = checkout.read(document)? else {
-        return Ok(false);
-    };
-    let start: String = text.chars().take(400).collect();
-    if !start.contains("swagger") {
-        return Ok(false);
-    }
-    Ok(adapters::parse_document(document, &text)
-        .is_ok_and(|parsed| parsed.get("swagger").is_some()))
 }
 
 /// Adds `finding` unless an identical one is there.

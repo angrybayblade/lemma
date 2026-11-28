@@ -162,6 +162,42 @@ fn finding(severity: Severity, check: &str, function: &str) -> (Severity, String
     (severity, check.to_owned(), function.to_owned())
 }
 
+/// Billing's document as Swagger 2.0: `POST /v1/users` takes a body with
+/// `name`, and requires what `required` lists, the body itself being
+/// required where `body_required` is `, "required": true`.
+fn swagger_document(required: &str, body_required: &str) -> String {
+    format!(
+        r#"{{ "swagger": "2.0", "info": {{ "title": "B", "version": "1" }}, "paths": {{
+  "/v1/users": {{
+    "post": {{ "operationId": "createUser",
+      "parameters": [ {{ "name": "body", "in": "body"{body_required}, "schema": {{ "type": "object", "required": ["name"{required}],
+        "properties": {{ "name": {{ "type": "string" }}, "email": {{ "type": "string" }} }} }} }} ],
+      "responses": {{ "200": {{ "description": "ok" }} }} }} }} }} }}"#
+    )
+}
+
+const WRITTEN: &str = "export async function written(name: string) {\n  return axios.post('/v1/users', { name })\n}\n";
+
+#[test]
+fn a_swagger_document_is_checked_with_no_warning_that_it_is_not_read() {
+    let shop = workspace(
+        &swagger_document("", ""),
+        &swagger_document(r#", "email""#, ""),
+        WRITTEN,
+    );
+
+    let findings = found(shop.path());
+
+    assert_eq!(
+        findings,
+        [finding(
+            Severity::Error,
+            "consumer_misses_new_required_field",
+            "written"
+        )]
+    );
+}
+
 const PASSED: &str = "export async function passed(data: CreateUser) {\n  return axios.post('/v1/users', data)\n}\n\nexport async function enveloped(data: CreateUser) {\n  return request({ method: 'POST', url: '/v1/users', body: data })\n}\n\nexport async function spread(name: string, rest: Rest) {\n  return axios.post('/v1/users', { name, ...rest })\n}\n";
 
 #[test]
