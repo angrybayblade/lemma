@@ -147,6 +147,7 @@ The patterns need no new extraction. The relations that `lemma.http` reads from 
 
 `calls_outside_services` is the exception: the code it is about is the code no service reads, so no relation holds its facts, and it is found in `lemma-graph` (`description/outside.rs`) in two steps. A repository's tracked code files outside every `include` and `exclude` are searched as text, and a file is parsed only if some string in it is the path of a described operation; what a parsed file writes is then read by the reader a service's code is read by, so a place in a candidate is a place that would be a call were the directory included. One candidate is reported for each outermost directory that holds such a place and nothing a service includes, which is what an `include` would have to add. Three rules keep it from guessing:
 
+- A whole URL that writes its host out counts only at a host a described document names (the `served_at` rows), as inside a service; see spec 08, "Hosts written out".
 - A path under a base URL counts only where the left-out code of the same repository names the base, as inside a service.
 - A path of one fixed segment (`/api`, `/health`, `/users/{id}`) counts only in a file that also writes a path of two or more. Alone, such a string is as often the end of another service's base URL or a page route as a request of this one.
 - Test files are not candidates. No service's tests are read as calls, so an `include` would change nothing; the places in them are counted under [what was looked at](#reporting-what-was-looked-at).

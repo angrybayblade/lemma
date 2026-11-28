@@ -39,6 +39,12 @@ pub struct Operation {
     /// `/api/users` for the documented `/users`. `None` at the root, or
     /// when the servers name different paths.
     pub served_under: Option<String>,
+    /// The hosts the document says serve it, in lower case: the host of
+    /// each absolute `servers` URL (or Swagger's `host`), with its port if
+    /// one is written, such as `api.example.test`. Code that writes one
+    /// of them out in a URL writes a path of this service; another host
+    /// written out is someone else's. Empty when the document names none.
+    pub served_at: Vec<String>,
 }
 
 impl Operation {
@@ -94,6 +100,7 @@ pub fn operations_where(document: &Json, wanted: impl Fn(&str) -> bool) -> Vec<O
         return found;
     };
     let served_under = served_under(document);
+    let served_at = served_at(document);
     for (template, item) in paths {
         let Some(canonical) = canonical_route(template) else {
             continue;
@@ -125,6 +132,7 @@ pub fn operations_where(document: &Json, wanted: impl Fn(&str) -> bool) -> Vec<O
                 rejects_unknown_fields: rejects_unknown_fields(document, operation),
                 response_fields: response_fields(document, operation),
                 served_under: served_under.clone(),
+                served_at: served_at.clone(),
             });
         }
     }
@@ -155,6 +163,28 @@ pub fn served_under(document: &Json) -> Option<String> {
     }
     let [path] = Vec::from_iter(paths).try_into().ok()?;
     (path != "/").then_some(path)
+}
+
+/// The hosts a document says serve it (see [`Operation::served_at`]). A
+/// `servers` URL that is relative names none, and neither does one whose
+/// host holds a variable (`https://{tenant}.example.test`).
+fn served_at(document: &Json) -> Vec<String> {
+    let swagger_host = document.get("host").and_then(Json::as_str);
+    let server_hosts = document
+        .get("servers")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|server| server.get("url").and_then(Json::as_str))
+        .filter_map(|url| url.split_once("://"))
+        .map(|(_, after_scheme)| after_scheme.split('/').next().unwrap_or(after_scheme));
+    let hosts: std::collections::BTreeSet<String> = swagger_host
+        .into_iter()
+        .chain(server_hosts)
+        .filter(|host| !host.is_empty() && !host.contains('{'))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    hosts.into_iter().collect()
 }
 
 /// The parameters a request names. Swagger 2.0's `in: body` parameter is
@@ -469,6 +499,35 @@ mod tests {
         ] });
 
         assert_eq!(served_under_of(servers), Some("/api".to_owned()));
+    }
+
+    #[test]
+    fn the_hosts_of_absolute_servers_are_where_operations_are_served_at() {
+        let document = serde_json::json!({
+            "servers": [
+                { "url": "https://API.example.test/v1" },
+                { "url": "http://localhost:8080" },
+                { "url": "/v1" },
+                { "url": "https://{tenant}.example.test/v1" }
+            ],
+            "paths": { "/users": { "get": {} } }
+        });
+
+        let served_at = operations(&document).remove(0).served_at;
+
+        assert_eq!(served_at, ["api.example.test", "localhost:8080"]);
+    }
+
+    #[test]
+    fn a_swagger_host_is_where_operations_are_served_at() {
+        let document = serde_json::json!({
+            "swagger": "2.0", "host": "api.example.test",
+            "paths": { "/users": { "get": {} } }
+        });
+
+        let served_at = operations(&document).remove(0).served_at;
+
+        assert_eq!(served_at, ["api.example.test"]);
     }
 
     #[test]

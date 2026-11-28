@@ -23,6 +23,10 @@ pub struct System {
     /// segments found under it in any document: what a consumer may keep
     /// in a base URL and leave out of the paths it requests.
     pub bases: Vec<lemma_http::Base>,
+    /// The hosts the services' documents say serve them (see
+    /// [`lemma_http::Operation::served_at`]), sorted: a URL that writes
+    /// another host out is no call of theirs.
+    pub hosts: Vec<String>,
     /// Each service's path prefixes, as segments.
     prefixes: BTreeMap<String, Vec<Vec<String>>>,
 }
@@ -59,8 +63,16 @@ impl System {
         Self {
             markers,
             bases,
+            hosts: Vec::new(),
             prefixes,
         }
+    }
+
+    /// The same, with the hosts the services' documents name.
+    #[must_use]
+    pub fn served_at(mut self, hosts: BTreeSet<String>) -> Self {
+        self.hosts = hosts.into_iter().collect();
+        self
     }
 
     /// The services whose prefixes a path starts with.

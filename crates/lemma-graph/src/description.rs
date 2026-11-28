@@ -98,8 +98,9 @@ pub struct UnreadRequest {
 
 /// The relations [`LookedAt`] and the candidates are counted from, asked
 /// of every run.
-const LOOKED_AT_RELATIONS: [&str; 5] = [
+const LOOKED_AT_RELATIONS: [&str; 6] = [
     "operation",
+    "served_at",
     "calls",
     "unread_request",
     "client_operation",

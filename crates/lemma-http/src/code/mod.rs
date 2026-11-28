@@ -247,6 +247,10 @@ pub struct CodeOptions {
     /// checked serve, such as `/v1/` (see [`crate::path_markers`]). Paths
     /// written beside a method, as in route declarations, need none.
     pub path_markers: Vec<String>,
+    /// The hosts the services' documents name as theirs, such as
+    /// `api.example.com` (see [`crate::Operation::served_at`]): a URL that
+    /// writes another host out is no path of theirs.
+    pub own_hosts: Vec<String>,
     /// Prefixes all of a document's paths share, which a consumer may keep
     /// in a base URL and leave out of each path it requests (see
     /// [`crate::document_bases`]). Empty where no such path is looked for.
@@ -849,8 +853,9 @@ impl Walk<'_> {
             .iter()
             .copied()
             .find(|argument| {
-                self.string_value(*argument)
-                    .is_some_and(|text| has_marker(&text, &self.options.path_markers))
+                self.string_value(*argument).is_some_and(|text| {
+                    has_marker(&text, &self.options.path_markers, &self.options.own_hosts)
+                })
             })
             .or_else(|| self.nested_path_argument(arguments));
         let Some(path_node) = path_argument.filter(|node| !self.consumed.contains(&node.id()))
@@ -976,7 +981,11 @@ impl Walk<'_> {
             return true;
         };
         self.consumed.push(node);
-        let Some(path) = canonical_path(&template, &self.options.path_markers) else {
+        let Some(path) = canonical_path(
+            &template,
+            &self.options.path_markers,
+            &self.options.own_hosts,
+        ) else {
             let under_bases = self.based_references(&method, &template, &location, false);
             self.facts.path_references.extend(under_bases);
             return true;
@@ -1033,7 +1042,8 @@ impl Walk<'_> {
             return;
         }
         let Some(template) = self.string_value(value).filter(|text| {
-            has_marker(text, &self.options.path_markers) || self.is_under_a_base(text)
+            has_marker(text, &self.options.path_markers, &self.options.own_hosts)
+                || self.is_under_a_base(text)
         }) else {
             return;
         };
@@ -1137,7 +1147,11 @@ impl Walk<'_> {
         // A path written beside its method is surely a path; alone it needs
         // a marker, since objects with a `path` or `url` are common.
         let path = if method == "*" {
-            canonical_path(template, &self.options.path_markers)
+            canonical_path(
+                template,
+                &self.options.path_markers,
+                &self.options.own_hosts,
+            )
         } else {
             canonical_route(template)
         };
@@ -1185,7 +1199,11 @@ impl Walk<'_> {
     }
 
     fn add_reference(&mut self, method: &str, template: &str, node: Node<'_>) {
-        let Some(path) = canonical_path(template, &self.options.path_markers) else {
+        let Some(path) = canonical_path(
+            template,
+            &self.options.path_markers,
+            &self.options.own_hosts,
+        ) else {
             return;
         };
         self.consumed.push(node.id());
@@ -1536,12 +1554,12 @@ impl Walk<'_> {
     fn add_path_string(&mut self, node: Node<'_>) {
         let Some(text) = self
             .string_value(node)
-            .filter(|text| has_marker(text, &self.options.path_markers))
+            .filter(|text| has_marker(text, &self.options.path_markers, &self.options.own_hosts))
         else {
             return;
         };
-        let method =
-            method_before_path(&text, &self.options.path_markers).unwrap_or_else(|| "*".to_owned());
+        let method = method_before_path(&text, &self.options.path_markers, &self.options.own_hosts)
+            .unwrap_or_else(|| "*".to_owned());
         self.add_reference(&method, &text, node);
         // A request written out whole names its fields in the same string,
         // so updating the example is what answers a finding about it.

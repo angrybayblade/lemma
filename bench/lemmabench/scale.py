@@ -38,6 +38,8 @@ FUNCTIONS_PER_FILE = 3
 OPERATIONS_PER_SERVICE = 60
 FIELDS = [f"field_{index}" for index in range(5)]
 ADDED_FIELD = "added_field"
+# Where the generated services are served, as their documents say.
+HOST = "https://api.example.com"
 METHODS = ["get", "post", "patch", "delete"]
 
 
@@ -88,7 +90,14 @@ def document(operations: list[Operation], with_added_field: bool) -> dict:
                 },
             }
         paths.setdefault(operation.path, {})[operation.method] = entry
-    return {"openapi": "3.0.0", "info": {"title": "generated", "version": "1"}, "paths": paths}
+    return {
+        "openapi": "3.0.0",
+        "info": {"title": "generated", "version": "1"},
+        # The host the Python consumers write out: a URL at a host no
+        # document names is not read as a call.
+        "servers": [{"url": HOST}],
+        "paths": paths,
+    }
 
 
 def concrete(path: str) -> str:
@@ -140,7 +149,7 @@ def python_file(
         lines += [
             "",
             f"def {function}(identifier, value):",
-            f'    response = requests.{operation.method}(f"https://api.example.com{path}"{keyword})',
+            f'    response = requests.{operation.method}(f"{HOST}{path}"{keyword})',
             "    return response.json()",
         ]
         if operation.operation_id.endswith("_action0") and operation.service == "svc0":

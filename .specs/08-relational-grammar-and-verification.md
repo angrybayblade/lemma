@@ -249,6 +249,27 @@ On the same count the build reports 2 errors, both at mock handlers read as call
 - The word search takes a common name (`name`, `id`, `type`) as written somewhere in nearly every repository, so a newly required field of such a name, passed in, is a warning whoever sends it. It also takes a name written only in a comment or a test as one a caller may set.
 - A name set where neither a key nor a setter call writes it (a request edited in a callback, a form library) is still not seen, and reads as absent where the request is otherwise written out.
 
+## Hosts written out (2026-11-28)
+
+A string in code is a path when it holds a marker at the start of a URL's path, and what came before the marker was dropped, a scheme and host included. So `https://slack.com/api` was a call of a service's own `GET /api`: the host says whose path it is, and it was not looked at.
+
+Counted before changing anything, by comparing `calls` with a build in which a host written out never starts a path. On nine public systems, 10 of 3,125 calls rested on such a URL, all in one system and all strings in mock data (an identity provider's `/oauth2/authorize`, a local mock port): 10 false calls, no true one. On a private workspace the same shape gave false calls of an operation at `/api` from base URLs of other services, and a few true calls, in scripts writing the host the service's documents name under `servers`.
+
+Refusing every written host is the wrong rule, and the first count did not show it. Eight public frontends of one API keep their host in a base URL constant (`const API_ROOT = 'https://conduit.example/api'`), four of them at a host its document no longer names. Against a document with `/api` in every path, refusing a written host in a base URL took the calls read from 142 of 151 to 19. A base URL is where a deployment's host lives, and deployments differ; a whole URL at a call is where a third party's API is written.
+
+So there are two rules (`lemma-http/src/paths.rs`):
+
+- A whole URL is a path of the services only at a host their documents name: the host of an absolute `servers` URL, or Swagger's `host`, with its port if written, compared without case (`Operation::served_at`, relation `served_at(service, host)`, `CodeOptions::own_hosts`). A host that is computed (`https://${HOST}/v1/users`) may be theirs and counts.
+- A base URL names its base at any host, as before.
+
+With both, the ten public false calls are gone, no other public call changes, and the frontends read 143 and 142 of 151 as before.
+
+To revisit:
+
+- A document that names no host (most of the public ones) makes every whole URL with a host someone else's. No true call of that shape was seen on public code; a team whose scripts write their own host and whose document is generated without `servers` would lose those calls, with the limitation table as the only notice. A host declared in the description would close it, and was not built for want of a case.
+- The port is part of the host as compared, so `localhost:8080` in a document does not make `localhost:3000` the service's. That favours no false call over a missed one.
+- A base URL at another host still names a base. A third party whose API shares a prefix and a path under it with a described service would be read as a call. None was seen.
+
 ## Open questions
 
 - Identity across layers and repositories: how a symbol connects to an operation, service and deployment, and survives renames.

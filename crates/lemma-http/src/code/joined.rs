@@ -29,7 +29,11 @@ impl Walk<'_> {
             return false;
         };
         let method = self.request_method(parts, arguments, strings);
-        if has_marker(&template, &self.options.path_markers) {
+        if has_marker(
+            &template,
+            &self.options.path_markers,
+            &self.options.own_hosts,
+        ) {
             self.add_reference(&method, &template, written[0]);
         } else {
             // A path under a base is read only where a request is plain.
@@ -58,7 +62,7 @@ impl Walk<'_> {
             self.join_pieces(join, &mut pieces);
             let starts_a_path = matches!(
                 pieces.first(),
-                Some(Piece::Written(first, _)) if has_marker(first, &self.options.path_markers)
+                Some(Piece::Written(first, _)) if has_marker(first, &self.options.path_markers, &self.options.own_hosts)
             );
             if starts_a_path {
                 let unread = self.unread(super::relative::JOINED, join);
@@ -83,7 +87,9 @@ impl Walk<'_> {
         let Some(Piece::Written(first, _)) = pieces.first() else {
             return None;
         };
-        if !has_marker(first, &self.options.path_markers) && !self.is_under_a_base(first) {
+        if !has_marker(first, &self.options.path_markers, &self.options.own_hosts)
+            && !self.is_under_a_base(first)
+        {
             return None;
         }
         let mut template = String::new();

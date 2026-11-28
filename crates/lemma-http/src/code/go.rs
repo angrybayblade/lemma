@@ -337,7 +337,8 @@ impl Walk<'_> {
             value
         };
         let template = self.string_value(written).filter(|text| {
-            has_marker(text, &self.options.path_markers) || self.is_under_a_base(text)
+            has_marker(text, &self.options.path_markers, &self.options.own_hosts)
+                || self.is_under_a_base(text)
         })?;
         Some(BoundPath {
             node: written.id(),
@@ -472,8 +473,9 @@ impl Walk<'_> {
     }
 
     fn names_path(&self, node: Node<'_>) -> bool {
-        self.string_value(node)
-            .is_some_and(|text| crate::paths::has_marker(&text, &self.options.path_markers))
+        self.string_value(node).is_some_and(|text| {
+            crate::paths::has_marker(&text, &self.options.path_markers, &self.options.own_hosts)
+        })
     }
 
     /// The JSON name in a struct field's tag, or a string key in a keyed

@@ -10,6 +10,33 @@
 //! segment the services being checked actually serve, such as `/v1/`
 //! ([`path_markers`]). Without one, every string starting with `/` would be
 //! taken for a request.
+//!
+//! A URL that writes its host out is a path of those services only when
+//! the host is theirs: one their documents name (`own_hosts`). Otherwise
+//! `https://slack.com/api` would be a call of a service's own `/api`. A
+//! host that is computed (`${HOST}/v1/users`) may be theirs, and a base
+//! URL names a base whatever its host, since deployments differ.
+
+/// The hosts a URL may write out before a path.
+#[derive(Clone, Copy)]
+enum Hosts<'a> {
+    /// Any host, as in a base URL.
+    Any,
+    /// These, as their documents write them (`api.example.com`,
+    /// `localhost:8080`), in any case.
+    Own(&'a [String]),
+}
+
+impl Hosts<'_> {
+    /// Whether a URL of `host`, written out or computed, may be theirs.
+    fn may_be(self, host: &str) -> bool {
+        let is_computed = host.contains(['$', '{', '%']);
+        match self {
+            Hosts::Any => true,
+            Hosts::Own(own) => is_computed || own.iter().any(|own| own.eq_ignore_ascii_case(host)),
+        }
+    }
+}
 
 /// The markers that make a string in code a path: `/<first segment>/` of
 /// each operation path, sorted and unique. `/v1/users/{id}` gives `/v1/`.
@@ -27,12 +54,13 @@ pub fn path_markers<'a>(operation_paths: impl IntoIterator<Item = &'a str>) -> V
 
 /// Where the first marker starts in `raw`, if any, counting only a marker
 /// at the start of a URL's path: what comes before it is nothing, a scheme
-/// and host, or a substitution such as `${BASE}` or `%s`. A marker inside
-/// another path (`@/src/lib/internal/logger`, `kb/internal/`) is not one.
+/// and one of `hosts`, or a substitution such as `${BASE}` or `%s`. A
+/// marker inside another path (`@/src/lib/internal/logger`,
+/// `kb/internal/`) is not one.
 ///
 /// A marker's segment may also end the path (`https://shop.example/orders`
 /// for `/orders/`), or be followed by a query or fragment.
-fn marker_start(raw: &str, markers: &[String]) -> Option<usize> {
+fn marker_start(raw: &str, markers: &[String], hosts: Hosts<'_>) -> Option<usize> {
     markers
         .iter()
         .flat_map(|marker| {
@@ -41,7 +69,7 @@ fn marker_start(raw: &str, markers: &[String]) -> Option<usize> {
                 .filter(move |(at, _)| ends_segment(&raw[at + segment.len()..]))
                 .map(|(at, _)| at)
         })
-        .filter(|at| starts_url_path(&raw[..*at]))
+        .filter(|at| starts_url_path(&raw[..*at], hosts))
         .min()
 }
 
@@ -56,8 +84,8 @@ fn ends_segment(after: &str) -> bool {
 
 /// Whether `before` can precede a URL's path: it ends in something that
 /// cannot be part of a path (a space, a quote), a substitution, or is a
-/// scheme and host.
-fn starts_url_path(before: &str) -> bool {
+/// scheme and one of `hosts`.
+fn starts_url_path(before: &str, hosts: Hosts<'_>) -> bool {
     let Some(last) = before.chars().next_back() else {
         return true;
     };
@@ -79,7 +107,7 @@ fn starts_url_path(before: &str) -> bool {
         && scheme
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '+');
-    is_scheme && !host.is_empty() && !host.contains('/')
+    is_scheme && !host.is_empty() && !host.contains('/') && hosts.may_be(host)
 }
 
 /// A path prefix every path of a document starts with, such as `/api` or
@@ -164,7 +192,7 @@ where
 /// it, as a base URL does (`https://api.example.com/api`, `/api/`), or
 /// goes on only with what is computed (`` `${HOST}/api${path}` ``).
 pub fn names_base(raw: &str, prefix: &str) -> bool {
-    let Some(start) = marker_start(raw, &[format!("{prefix}/")]) else {
+    let Some(start) = marker_start(raw, &[format!("{prefix}/")], Hosts::Any) else {
         return false;
     };
     let rest = &raw[start + prefix.len()..];
@@ -180,7 +208,7 @@ pub fn path_under_base(raw: &str, base: &Base) -> Option<String> {
     if raw.contains("://") {
         return None;
     }
-    let start = marker_start(raw, &base.markers)?;
+    let start = marker_start(raw, &base.markers, Hosts::Any)?;
     let before = &raw[..start];
     let is_computed = before.ends_with('}') || before.ends_with("%s");
     if !before.is_empty() && !is_computed {
@@ -190,16 +218,18 @@ pub fn path_under_base(raw: &str, base: &Base) -> Option<String> {
     Some(format!("{}{rest}", base.prefix))
 }
 
-/// Whether `raw` contains one of the markers.
-pub fn has_marker(raw: &str, markers: &[String]) -> bool {
-    marker_start(raw, markers).is_some()
+/// Whether `raw` contains one of the markers, after no host or one of
+/// `own_hosts`.
+pub fn has_marker(raw: &str, markers: &[String], own_hosts: &[String]) -> bool {
+    marker_start(raw, markers, Hosts::Own(own_hosts)).is_some()
 }
 
 /// The canonical form of a path in a string that may or may not be one,
-/// such as a consumer's literal: from its first marker on, so a base URL or
-/// `${BASE}` before it is dropped. `None` without a marker.
-pub fn canonical_path(raw: &str, markers: &[String]) -> Option<String> {
-    let start = marker_start(raw, markers)?;
+/// such as a consumer's literal: from its first marker on, so `${BASE}` or
+/// a scheme and one of `own_hosts` before it is dropped. `None` without a
+/// marker, or after another host.
+pub fn canonical_path(raw: &str, markers: &[String], own_hosts: &[String]) -> Option<String> {
+    let start = marker_start(raw, markers, Hosts::Own(own_hosts))?;
     Some(normalize(&raw[start..]))
 }
 
@@ -244,8 +274,8 @@ pub fn canonical_method(raw: &str) -> String {
 
 /// The method written just before a path, as in `PATCH /v1/users/{id}` in
 /// documentation or a log line, or `None` if the word before it is not one.
-pub fn method_before_path(raw: &str, markers: &[String]) -> Option<String> {
-    let start = marker_start(raw, markers)?;
+pub fn method_before_path(raw: &str, markers: &[String], own_hosts: &[String]) -> Option<String> {
+    let start = marker_start(raw, markers, Hosts::Own(own_hosts))?;
     let before = raw[..start].trim_end_matches(|c: char| !c.is_whitespace());
     let word = before.split_whitespace().next_back()?;
     let method = canonical_method(word);
@@ -287,6 +317,46 @@ mod tests {
         path_markers(["/v1/users/{id}", "/v1/orders", "/health"])
     }
 
+    /// The host the services' documents name.
+    fn own() -> Vec<String> {
+        vec!["api.example.com".to_owned()]
+    }
+
+    #[test]
+    fn a_url_of_another_host_is_no_path_of_the_services() {
+        let theirs = [
+            "https://api.example.com/v1/users",
+            "https://API.example.com/v1/users",
+            "https://${HOST}/v1/users",
+            "https://${tenant}.example.com/v1/users",
+            "http://%s/v1/users",
+        ];
+        let others = [
+            "https://slack.com/v1/users",
+            "https://api.example.com:8443/v1/users",
+            "http://localhost:3000/v1/users",
+        ];
+
+        for url in theirs {
+            let path = canonical_path(url, &markers(), &own());
+            assert_eq!(path.as_deref(), Some("/v1/users"), "{url}");
+        }
+        for url in others {
+            assert_eq!(canonical_path(url, &markers(), &own()), None, "{url}");
+            assert!(!has_marker(url, &markers(), &own()), "{url}");
+        }
+        assert_eq!(
+            canonical_path("https://api.example.com/v1/users", &markers(), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_base_is_named_by_a_url_of_any_host() {
+        assert!(names_base("https://staging.example.net/v1", "/v1"));
+        assert!(names_base("http://localhost:3000/v1/", "/v1"));
+    }
+
     #[test]
     fn a_tests_directory_is_test_code_at_the_root_as_below_it() {
         assert!(is_test_file("tests/api/utils/orders.ts"));
@@ -306,16 +376,16 @@ mod tests {
         let markers = vec!["/internal/".to_owned(), "/v1/".to_owned()];
 
         assert_eq!(
-            canonical_path("@/src/common/lib/internal/logger", &markers),
+            canonical_path("@/src/common/lib/internal/logger", &markers, &own()),
             None
         );
-        assert_eq!(canonical_path("kb/internal/", &markers), None);
+        assert_eq!(canonical_path("kb/internal/", &markers, &own()), None);
         assert_eq!(
-            canonical_path("https://api.example.com/v1/users", &markers).as_deref(),
+            canonical_path("https://api.example.com/v1/users", &markers, &own()).as_deref(),
             Some("/v1/users")
         );
         assert_eq!(
-            canonical_path("{WORKER_BASE_URL}/internal/x", &markers).as_deref(),
+            canonical_path("{WORKER_BASE_URL}/internal/x", &markers, &own()).as_deref(),
             Some("/internal/x")
         );
     }
@@ -323,11 +393,11 @@ mod tests {
     #[test]
     fn strings_are_paths_only_with_a_marker() {
         assert_eq!(
-            canonical_path("${BASE_URL}/v1/users/${id}", &markers()).as_deref(),
+            canonical_path("${BASE_URL}/v1/users/${id}", &markers(), &own()).as_deref(),
             Some("/v1/users/{}")
         );
-        assert_eq!(canonical_path("/static/logo.svg", &markers()), None);
-        assert_eq!(canonical_path("/v1/users", &[]), None);
+        assert_eq!(canonical_path("/static/logo.svg", &markers(), &own()), None);
+        assert_eq!(canonical_path("/v1/users", &[], &own()), None);
     }
 
     #[test]
@@ -413,16 +483,19 @@ mod tests {
         let full_url = "GET https://api.example.com/v1/users";
 
         assert_eq!(
-            method_before_path(documented, &markers()).as_deref(),
+            method_before_path(documented, &markers(), &own()).as_deref(),
             Some("PATCH")
         );
         assert_eq!(
-            method_before_path(full_url, &markers()).as_deref(),
+            method_before_path(full_url, &markers(), &own()).as_deref(),
             Some("GET")
         );
-        assert_eq!(method_before_path("${BASE}/v1/users", &markers()), None);
         assert_eq!(
-            canonical_path(documented, &markers()).as_deref(),
+            method_before_path("${BASE}/v1/users", &markers(), &own()),
+            None
+        );
+        assert_eq!(
+            canonical_path(documented, &markers(), &own()).as_deref(),
             Some("/v1/users/{}")
         );
     }
@@ -439,7 +512,7 @@ mod tests {
 
         let canonical: Vec<_> = forms
             .iter()
-            .map(|form| canonical_path(form, &markers()))
+            .map(|form| canonical_path(form, &markers(), &own()))
             .collect();
 
         assert!(

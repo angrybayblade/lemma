@@ -346,6 +346,7 @@ fn read_system(manifest: &Manifest, specs: &SpecCache) -> Result<System, VerifyE
     let no_clients = Clients::default();
     let mut paths: BTreeMap<String, crate::system::DocumentPaths> = BTreeMap::new();
     let mut declared = BTreeMap::new();
+    let mut hosts = BTreeSet::new();
     let services = manifest
         .repositories
         .iter()
@@ -355,16 +356,21 @@ fn read_system(manifest: &Manifest, specs: &SpecCache) -> Result<System, VerifyE
         let served = paths.entry(service.clone()).or_default();
         for snapshot in snapshots(manifest, repository, &unknown, &no_clients, specs) {
             for spec in &snapshot_documents(repository, &snapshot) {
-                served.entry(spec.clone()).or_default().extend(
-                    spec_operations(repository, &snapshot, spec)?
-                        .into_iter()
-                        .map(|operation| operation.path),
+                let operations = spec_operations(repository, &snapshot, spec)?;
+                hosts.extend(
+                    operations
+                        .iter()
+                        .flat_map(|operation| operation.served_at.clone()),
                 );
+                served
+                    .entry(spec.clone())
+                    .or_default()
+                    .extend(operations.into_iter().map(|operation| operation.path));
             }
         }
         declared.insert(service, Vec::new());
     }
-    Ok(System::new(&paths, &declared))
+    Ok(System::new(&paths, &declared).served_at(hosts))
 }
 
 /// What the system's clients offer, from the code of each client that has
@@ -378,6 +384,7 @@ fn read_clients(
 ) -> Result<Clients, VerifyError> {
     let options = CodeOptions {
         path_markers: system.markers.clone(),
+        own_hosts: system.hosts.clone(),
         ..CodeOptions::default()
     };
     let mut methods = Vec::new();
@@ -1282,6 +1289,14 @@ fn write_operations(
         for operation in &operations {
             operation_facts(service_name, operation, snapshot.names, writer);
         }
+        let hosts: BTreeSet<&String> = operations
+            .iter()
+            .flat_map(|operation| &operation.served_at)
+            .collect();
+        for host in hosts {
+            let args = [Arg::Text(service_name), Arg::Text(host)];
+            writer.add("served_at", snapshot.names, &args);
+        }
         served_under.extend(
             operations
                 .iter()
@@ -1890,6 +1905,7 @@ fn consumer(
             client_receivers: Vec::new(),
             client_modules: Vec::new(),
             path_markers: snapshot.system.markers.clone(),
+            own_hosts: snapshot.system.hosts.clone(),
             bases: snapshot.system.bases.clone(),
             keeps_written_paths: false,
         },

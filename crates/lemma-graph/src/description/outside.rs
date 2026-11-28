@@ -135,11 +135,13 @@ pub(super) fn written_outside(
     repos: &BTreeMap<String, Repo>,
     report: &Report,
 ) -> Result<Outside, GraphError> {
-    let rows = report
-        .relations
-        .get("operation")
-        .map_or(&[][..], Vec::as_slice);
-    let operations = Operations::of(rows);
+    let rows = |relation: &str| {
+        report
+            .relations
+            .get(relation)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let operations = Operations::of(rows("operation"), rows("served_at"));
     let mut found = Outside::default();
     if operations.paths.is_empty() {
         return Ok(found);
@@ -178,6 +180,9 @@ struct Operations {
     paths: BTreeMap<String, BTreeSet<String>>,
     /// What makes a string a path (see [`lemma_http::path_markers`]).
     markers: Vec<String>,
+    /// The hosts the services' documents name as theirs: a URL that
+    /// writes another host out is no path of theirs.
+    hosts: Vec<String>,
     /// The prefixes a consumer may keep in a base URL (see
     /// [`lemma_http::document_bases`]). Each service's paths are taken for
     /// one document's.
@@ -200,8 +205,9 @@ struct Shown {
 }
 
 impl Operations {
-    /// From `operation` rows: service, operation, method, path.
-    fn of(rows: &[Vec<String>]) -> Self {
+    /// From `operation` rows (service, operation, method, path) and
+    /// `served_at` rows (service, host).
+    fn of(rows: &[Vec<String>], served_at: &[Vec<String>]) -> Self {
         let mut paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut services: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for row in rows {
@@ -224,9 +230,14 @@ impl Operations {
             .map(|marker| regex::escape(marker.trim_matches('/')))
             .collect();
         let segments: Vec<String> = segments.into_iter().collect();
+        let hosts: BTreeSet<String> = served_at
+            .iter()
+            .filter_map(|row| row.get(1).cloned())
+            .collect();
         Self {
             paths,
             markers,
+            hosts: hosts.into_iter().collect(),
             bases,
             segments: Regex::new(&segments.join("|")).ok(),
         }
@@ -300,7 +311,7 @@ impl Operations {
     /// base on.
     fn is_specific_path(&self, run: &str) -> bool {
         let with_slash = format!("/{run}");
-        let whole = lemma_http::canonical_path(run, &self.markers)
+        let whole = lemma_http::canonical_path(run, &self.markers, &self.hosts)
             .or_else(|| lemma_http::canonical_route(&with_slash));
         let under_bases = self.bases.iter().filter_map(|base| {
             lemma_http::path_under_base(run, base)
@@ -515,6 +526,7 @@ fn places_in(
 ) -> Vec<(WrittenCall, String)> {
     let options = CodeOptions {
         path_markers: operations.markers.clone(),
+        own_hosts: operations.hosts.clone(),
         bases: operations.bases.clone(),
         ..CodeOptions::default()
     };
@@ -593,8 +605,17 @@ mod tests {
     use super::*;
 
     /// A billing service under `/v1`, and another serving one path of one
-    /// segment.
+    /// segment, whose documents name no host.
     fn operations() -> Operations {
+        operations_served_at(&[])
+    }
+
+    /// The same, with billing's document naming `hosts`.
+    fn operations_served_at(hosts: &[&str]) -> Operations {
+        let served_at: Vec<Vec<String>> = hosts
+            .iter()
+            .map(|host| vec!["#billing:api".to_owned(), (*host).to_owned()])
+            .collect();
         let row = |service: &str, method: &str, path: &str| {
             vec![
                 service.to_owned(),
@@ -603,12 +624,15 @@ mod tests {
                 path.to_owned(),
             ]
         };
-        Operations::of(&[
-            row("#billing:api", "GET", "/v1/invoices/{}"),
-            row("#billing:api", "DELETE", "/v1/invoices/{}"),
-            row("#billing:api", "GET", "/v1/invoices"),
-            row("#billing:probe", "GET", "/status"),
-        ])
+        Operations::of(
+            &[
+                row("#billing:api", "GET", "/v1/invoices/{}"),
+                row("#billing:api", "DELETE", "/v1/invoices/{}"),
+                row("#billing:api", "GET", "/v1/invoices"),
+                row("#billing:probe", "GET", "/status"),
+            ],
+            &served_at,
+        )
     }
 
     fn selection(includes: &[&str]) -> Selection {
@@ -655,6 +679,18 @@ mod tests {
         assert!(!writes("fetch('/v1/customers')"));
         assert!(!writes("import x from '@/lib/v1/invoices'"));
         assert!(!writes("const total = invoices.length"));
+    }
+
+    #[test]
+    fn a_url_of_another_host_is_no_operations_path() {
+        let operations = operations_served_at(&["api.billing.test"]);
+        let mut extractor = Extractor::new().unwrap();
+        let text = "fetch('https://api.billing.test/v1/invoices')\nfetch('https://api.partner.test/v1/invoices')\n";
+
+        let places = places_in("src/sync.ts", text, &operations, &mut extractor);
+
+        let lines: Vec<u32> = places.iter().map(|(call, _)| call.line).collect();
+        assert_eq!(lines, [1]);
     }
 
     #[test]

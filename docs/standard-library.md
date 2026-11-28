@@ -30,6 +30,7 @@ HTTP contracts between services, their generated clients and consumers.
 ### Declarations
 
 - relation `operation`: `(service: Text, operation: Text, method: Text, path: Text)`
+- relation `served_at`: `(service: Text, host: Text)`
 - relation `parameter`: `(operation: Text, name: Text, location: Text)`
 - relation `required_parameter`: `(operation: Text, name: Text, location: Text)`
 - relation `request_field`: `(operation: Text, field: Text, leaf: Text)`

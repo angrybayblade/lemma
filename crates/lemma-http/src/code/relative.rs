@@ -190,7 +190,9 @@ impl Walk<'_> {
             return Vec::new();
         }
         let rooted = format!("/{written}");
-        let Some(path) = canonical_path(&rooted, &self.options.path_markers) else {
+        let Some(path) =
+            canonical_path(&rooted, &self.options.path_markers, &self.options.own_hosts)
+        else {
             return self.under_bases(&rooted);
         };
         // The marker has to start the path: `docs/v1/users` is not `/v1/users`.

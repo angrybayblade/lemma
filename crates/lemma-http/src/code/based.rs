@@ -22,7 +22,11 @@ impl Walk<'_> {
     /// The paths `template` is under the bases, each with its base's
     /// prefix: none when it has a marker of its own.
     pub(super) fn under_bases(&self, template: &str) -> Vec<(String, String)> {
-        if has_marker(template, &self.options.path_markers) {
+        if has_marker(
+            template,
+            &self.options.path_markers,
+            &self.options.own_hosts,
+        ) {
             return Vec::new();
         }
         self.options
