@@ -157,15 +157,22 @@ pub fn served_under(document: &Json) -> Option<String> {
     (path != "/").then_some(path)
 }
 
+/// The parameters a request names. Swagger 2.0's `in: body` parameter is
+/// not one: it is the request body, whose name (`body`, `payload`) no
+/// request carries, and its schema gives the request fields.
 fn parameters(document: &Json, list: Option<&Json>) -> Vec<Parameter> {
     list.and_then(Json::as_array)
         .into_iter()
         .flatten()
         .filter_map(|parameter| {
             let parameter = resolve(document, parameter);
+            let location = parameter.get("in")?.as_str()?;
+            if location == "body" {
+                return None;
+            }
             Some(Parameter {
                 name: parameter.get("name")?.as_str()?.to_owned(),
-                location: parameter.get("in")?.as_str()?.to_owned(),
+                location: location.to_owned(),
                 required: parameter
                     .get("required")
                     .and_then(Json::as_bool)
@@ -589,6 +596,18 @@ mod tests {
             .collect();
         assert_eq!(fields, [("email", false), ("name", true)]);
         assert!(operation.rejects_unknown_fields);
+    }
+
+    #[test]
+    fn a_swagger_body_parameter_is_not_a_parameter_a_request_names() {
+        let operation = operations(&swagger_document()).remove(0);
+
+        let names: Vec<&str> = operation
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect();
+        assert_eq!(names, ["trace"]);
     }
 
     #[test]

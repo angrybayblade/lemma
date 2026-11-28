@@ -198,6 +198,19 @@ fn a_swagger_document_is_checked_with_no_warning_that_it_is_not_read() {
     );
 }
 
+#[test]
+fn a_body_a_swagger_document_now_requires_is_no_parameter_the_request_lacks() {
+    let shop = workspace(
+        &swagger_document("", ""),
+        &swagger_document("", r#", "required": true"#),
+        WRITTEN,
+    );
+
+    let findings = found(shop.path());
+
+    assert_eq!(findings, []);
+}
+
 const PASSED: &str = "export async function passed(data: CreateUser) {\n  return axios.post('/v1/users', data)\n}\n\nexport async function enveloped(data: CreateUser) {\n  return request({ method: 'POST', url: '/v1/users', body: data })\n}\n\nexport async function spread(name: string, rest: Rest) {\n  return axios.post('/v1/users', { name, ...rest })\n}\n";
 
 #[test]
