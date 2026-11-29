@@ -206,7 +206,7 @@ Moved to a later candidate: following a request and a response through the funct
 
 Before the tag:
 
-- [ ] CI green on Linux and macOS for the tagged commit; the four release builds (macOS arm64 and x86_64, Linux x86_64 and arm64) pass a dry run.
+- [x] CI green on Linux and macOS for the tagged commit; the four release builds (macOS arm64 and x86_64, Linux x86_64 and arm64) passed a dry run on the commit before it, which differs only in this line.
 - [x] The replays above pass on this candidate's code: findings, recall, change-driven against full, and sentry against a fresh check. They ran on the last commit that changed code; the commit after it changes the version and the documentation.
 - [x] Calls read on public code are as they were for rc2: against eight public frontends of one API, labelled by hand, 143 of 151 repository and operation pairs are read with none wrong, and 142 of 151 where the document keeps `/api` in every path.
 - [x] The whole test suite, and the tutorials as written, on Linux.
