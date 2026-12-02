@@ -144,6 +144,7 @@ fn options(workspace: &Path, change: Change, pins: BTreeMap<String, String>) -> 
         list_links: false,
         run_checkers: true,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: None,
         environment: None,

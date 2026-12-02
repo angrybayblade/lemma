@@ -78,6 +78,7 @@ fn verify(args: &VerifyArgs, lsp: &LanguageServers) -> anyhow::Result<Descriptio
         // running their checkers here only cost time.
         run_checkers: false,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: None,
         environment: None,

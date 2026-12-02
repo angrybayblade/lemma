@@ -112,6 +112,7 @@ fn run(workspace: &Path, evaluation: Evaluation) -> Vec<(Severity, String, Strin
         list_links: false,
         run_checkers: true,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: None,
         environment: None,

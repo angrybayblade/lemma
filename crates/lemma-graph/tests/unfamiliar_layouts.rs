@@ -118,6 +118,7 @@ fn findings(provider: &Provider<'_>, consumer: &str) -> Vec<String> {
         list_links: false,
         run_checkers: true,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: None,
         environment: None,

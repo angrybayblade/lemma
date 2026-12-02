@@ -93,6 +93,11 @@ pub struct CheckOptions {
     /// so a case the change fixed is reported as fixed. Without, the base
     /// uses kept evidence only.
     pub runs_base_checkers: bool,
+    /// Whether the parent's behaviors are evaluated at all. Reading a
+    /// past change evaluates none: no checker runs for it, and evidence
+    /// kept from today's code says nothing about the code of the time. Its
+    /// allowances still cover the other findings.
+    pub evaluates_behaviors: bool,
     /// The check of a parent module to run instead of its `check main`.
     pub select: Option<String>,
     /// Reads kept from earlier checks of the same workspace, by a

@@ -347,6 +347,7 @@ pub(crate) fn repository_directories(manifest: &Path) -> anyhow::Result<Vec<Path
         list_links: false,
         run_checkers: false,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: None,
         environment: None,

@@ -67,6 +67,7 @@ fn run(workspace: &Path, solver: &str, may_run: bool) -> Report {
         list_links: false,
         run_checkers: may_run,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: None,
         environment: Some(Arc::new(environment)),

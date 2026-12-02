@@ -98,14 +98,15 @@ fn checked(args: &CheckArgs, last: usize, json: bool, out: &mut dyn Write) -> an
 
 /// `options` as history is checked: at the level that fails a build unless
 /// another was asked for, since the question is what would have failed,
-/// and with no checker run, since a past commit's tests are not this
-/// reading's to start.
+/// and with no behavior evaluated, since a past commit's tests are not
+/// this reading's to start and no evidence was kept for its code.
 fn for_history(mut options: CheckOptions, args: &CheckArgs) -> CheckOptions {
     if args.level.is_none() {
         options.level = Some(Level::Check);
     }
     options.run_checkers = false;
     options.runs_base_checkers = false;
+    options.evaluates_behaviors = false;
     options
 }
 

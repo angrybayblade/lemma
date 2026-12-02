@@ -146,6 +146,7 @@ fn trace_options(caches: &TraceCaches<'_>) -> CheckOptions {
         list_links: false,
         run_checkers: true,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: caches.warm.cloned(),
         environment: None,

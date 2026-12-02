@@ -139,6 +139,60 @@ fn past_changes_are_checked_against_the_caller_of_their_time() {
 }
 
 #[test]
+fn a_past_change_reports_nothing_from_behaviors() {
+    let shop = shop();
+    // A behavior in which no assertion runs is unknown, a warning in a
+    // check of the working directory.
+    write(
+        &shop.path().join("mod.lm"),
+        "module system\n\nworkspace {\n    repo billing = local(\"billing\")\n    repo web = local(\"web\")\n}\n\nexport behavior answers {\n    for flag in [] {\n        expect flag == true\n    }\n}\n",
+    );
+
+    let now = lemma(
+        shop.path(),
+        &["check", "mod.lm", "--change", "billing", "--no-run"],
+    );
+    let past = lemma(
+        shop.path(),
+        &["check", "mod.lm", "--change", "billing", "--last", "10"],
+    );
+
+    let now = String::from_utf8_lossy(&now.stdout);
+    let past = String::from_utf8_lossy(&past.stdout);
+    assert!(now.contains("warning system::answers is unknown"), "{now}");
+    assert!(!past.contains("answers"), "{past}");
+    assert!(
+        past.ends_with(
+            "3 changes: 1 introduced errors, 0 introduced warnings only, 1 introduced neither, 1 not checked\n"
+        ),
+        "{past}"
+    );
+}
+
+#[test]
+fn an_allowed_finding_of_a_past_change_is_not_listed() {
+    let shop = shop();
+    write(
+        &shop.path().join("mod.lm"),
+        "module system\n\nimport lemma.http\n\nworkspace {\n    repo billing = local(\"billing\")\n    repo web = local(\"web\")\n}\n\nallow lemma.http.consumer_reads_removed_response_field {\n    reason: \"web reads paid instead\"\n}\n",
+    );
+
+    let output = lemma(
+        shop.path(),
+        &["check", "mod.lm", "--change", "billing", "--last", "10"],
+    );
+
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(!printed.contains("`total`"), "{printed}");
+    assert!(
+        printed.ends_with(
+            "3 changes: 0 introduced errors, 0 introduced warnings only, 2 introduced neither, 1 not checked\n"
+        ),
+        "{printed}"
+    );
+}
+
+#[test]
 fn a_caller_that_still_names_the_field_is_said_to() {
     let shop = shop();
     let web = shop.path().join("web");

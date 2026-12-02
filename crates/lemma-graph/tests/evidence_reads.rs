@@ -107,6 +107,7 @@ fn run(workspace: &Path, run_checkers: bool) -> Report {
         list_links: false,
         run_checkers,
         runs_base_checkers: false,
+        evaluates_behaviors: true,
         select: None,
         warm: None,
         environment: None,

@@ -370,6 +370,7 @@ fn check_options(
         list_links: false,
         run_checkers: !args.no_run,
         runs_base_checkers: args.run_base,
+        evaluates_behaviors: true,
         select: args.select.clone(),
         warm: served.map(|served| Arc::clone(&served.warm)),
         environment: served.map(|served| Arc::clone(&served.environment)),

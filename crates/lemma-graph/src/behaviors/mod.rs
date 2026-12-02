@@ -176,7 +176,9 @@ pub(crate) fn run(
         .as_ref()
         .map(|base| requirement_changes(&base.checked.model, &head.checked.model))
         .unwrap_or_default();
-    if head.checked.model.behaviors.is_empty() {
+    // Without behaviors to evaluate, the program is still what holds the
+    // allowances, which cover every requirement's findings.
+    if head.checked.model.behaviors.is_empty() || !options.evaluates_behaviors {
         return Ok(Some(Evaluated {
             head: head.checked,
             results: Vec::new(),
