@@ -5,9 +5,10 @@
 //! about what is in it, so a newly required field it never names may be
 //! set by a caller. But a name no file of the repository writes cannot be
 //! set by any caller there, and the request lacks it for certain. So for
-//! the few names a change newly requires, each consumer's repository is
-//! searched for the word, outside the files of the service that requires
-//! it: its documents and its own code name it, and send nothing.
+//! the few names a change newly requires, a consumer's repository is
+//! searched for the word, outside the files that name it and send
+//! nothing: every document the description names, the code of a
+//! generated client, and the code of the service that requires it.
 //!
 //! The search reads every file of a clone, so it is made only where its
 //! answer can change a finding (`extract::named_around`), and once per
@@ -77,8 +78,8 @@ impl<'m> Around<'m> {
     }
 
     /// The newly required names some file of `repository` at `commit`
-    /// writes, each with the service requiring it, that service's own
-    /// files left out. A repository that cannot be searched is taken to
+    /// writes, each with the service requiring it, the files that send
+    /// nothing left out. A repository that cannot be searched is taken to
     /// write them all: what cannot be ruled out may be sent.
     pub(crate) fn named_in(
         &self,
@@ -87,13 +88,15 @@ impl<'m> Around<'m> {
     ) -> Vec<(String, String)> {
         let started = std::time::Instant::now();
         let asked = self.newly.iter().flat_map(|(service, names)| {
-            let own = own_paths(self.manifest, service, &repository.path);
+            let silent = silent_paths(self.manifest, service, &repository.path);
             names
                 .iter()
-                .filter_map(move |name| Some((service, name, own.clone()?)))
+                .filter_map(move |name| Some((service, name, silent.clone()?)))
         });
         let named: Vec<(String, String)> = asked
-            .filter(|(service, name, own)| self.is_named(repository, commit, (service, name), own))
+            .filter(|(service, name, silent)| {
+                self.is_named(repository, commit, (service, name), silent)
+            })
             .map(|(service, name, _)| (service.clone(), name.clone()))
             .collect();
         if !self.newly.is_empty() {
@@ -112,7 +115,7 @@ impl<'m> Around<'m> {
         repository: &Repository,
         commit: Option<&str>,
         (service, name): (&String, &String),
-        own: &[String],
+        silent: &[String],
     ) -> bool {
         let search = (
             repository.path.clone(),
@@ -123,45 +126,139 @@ impl<'m> Around<'m> {
         if let Some(found) = self.searched.borrow().get(&search) {
             return *found;
         }
-        let found = lemma_http::holds_word(&repository.path, commit, name, own).unwrap_or(true);
+        let found = lemma_http::holds_word(&repository.path, commit, name, silent).unwrap_or(true);
         self.searched.borrow_mut().insert(search, found);
         found
     }
 }
 
-/// The paths of `service`'s own files in the clone at `path`: its
-/// documents, its route and schema code, and the code described as its
-/// own. Empty when the service is in another clone. `None` when the whole
-/// clone is the service's, so nothing in it is another's code.
-fn own_paths(manifest: &Manifest, service: &str, path: &Path) -> Option<Vec<String>> {
-    let mut own = Vec::new();
+/// The paths in the clone at `path` whose files name a field of
+/// `service` and send nothing: every document the description names
+/// there, a service's or a client's copy alike; the code of a generated
+/// client, which names each field of its document and sets none; and
+/// `service`'s own route and schema code, with the code described as its
+/// own. `None` when the whole clone is the service's, so nothing in it is
+/// another's code.
+fn silent_paths(manifest: &Manifest, service: &str, path: &Path) -> Option<Vec<String>> {
+    let mut silent = Vec::new();
     for (name, repository) in &manifest.repositories {
         if repository.path != path {
             continue;
         }
+        silent.extend(repository.specs.iter().cloned());
+        silent.extend(repository.generated_from.iter().cloned());
         match repository.role {
             Role::Service if repository.service.as_deref().unwrap_or(name) == service => {
-                own.extend(repository.specs.iter().cloned());
-                own.extend(repository.routes.iter().cloned());
-                own.extend(repository.schemas.iter().cloned());
+                silent.extend(repository.routes.iter().cloned());
+                silent.extend(repository.schemas.iter().cloned());
             }
             Role::Consumer if repository.service.as_deref() == Some(service) => {
                 if repository.include.is_empty() {
                     return None;
                 }
-                own.extend(repository.include.iter().cloned());
+                silent.extend(repository.include.iter().cloned());
             }
+            Role::Client => silent.extend(repository.include.iter().cloned()),
             _ => {}
         }
     }
-    own.sort();
-    own.dedup();
-    Some(own)
+    silent.sort();
+    silent.dedup();
+    Some(silent)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::Change;
+
+    fn repository(path: &str, role: Role) -> Repository {
+        Repository {
+            path: PathBuf::from(path),
+            commit: None,
+            role,
+            service: None,
+            specs: Vec::new(),
+            generated: BTreeMap::new(),
+            rejects_unknown_fields: false,
+            routes: Vec::new(),
+            schemas: Vec::new(),
+            generated_from: Vec::new(),
+            call_names: Vec::new(),
+            include: Vec::new(),
+        }
+    }
+
+    fn manifest(repositories: Vec<(&str, Repository)>) -> Manifest {
+        Manifest {
+            change: Change {
+                repository: "billing".to_owned(),
+                base: "HEAD~1".to_owned(),
+                head: None,
+            },
+            repositories: repositories
+                .into_iter()
+                .map(|(name, repository)| (name.to_owned(), repository))
+                .collect(),
+            lowered: None,
+        }
+    }
+
+    #[test]
+    fn every_document_and_a_generated_clients_code_send_nothing() {
+        let billing = Repository {
+            specs: vec!["billing/openapi.json".to_owned()],
+            routes: vec!["billing/routes".to_owned()],
+            ..repository("/mono", Role::Service)
+        };
+        let ledger = Repository {
+            specs: vec!["ledger/openapi.json".to_owned()],
+            routes: vec!["ledger/routes".to_owned()],
+            ..repository("/mono", Role::Service)
+        };
+        let client = Repository {
+            specs: vec!["client/openapi.json".to_owned()],
+            include: vec!["client/src".to_owned()],
+            ..repository("/mono", Role::Client)
+        };
+        let elsewhere = Repository {
+            specs: vec!["openapi.json".to_owned()],
+            ..repository("/other", Role::Service)
+        };
+        let manifest = manifest(vec![
+            ("billing", billing),
+            ("ledger", ledger),
+            ("client", client),
+            ("elsewhere", elsewhere),
+        ]);
+
+        let silent = silent_paths(&manifest, "billing", Path::new("/mono"));
+
+        // Ledger's document names a field billing requires when one
+        // commit adds it to both, and sends nothing; ledger's routes are
+        // another service's code, which may call billing.
+        let expected = [
+            "billing/openapi.json",
+            "billing/routes",
+            "client/openapi.json",
+            "client/src",
+            "ledger/openapi.json",
+        ];
+        assert_eq!(silent.unwrap(), expected);
+    }
+
+    #[test]
+    fn a_clone_that_is_all_the_requiring_services_code_is_not_searched() {
+        let own = Repository {
+            service: Some("billing".to_owned()),
+            ..repository("/billing", Role::Consumer)
+        };
+        let manifest = manifest(vec![("billing-code", own)]);
+
+        let silent = silent_paths(&manifest, "billing", Path::new("/billing"));
+
+        assert_eq!(silent, None);
+    }
 
     #[test]
     fn a_name_is_newly_required_where_an_operation_requires_it_only_at_the_head() {

@@ -301,6 +301,55 @@ fn a_new_required_field_no_file_of_the_repository_names_is_an_error_however_it_i
 }
 
 #[test]
+fn a_name_only_a_document_of_the_repository_writes_is_still_an_error() {
+    let shop = workspace(
+        &document("", "", "", ""),
+        &document(r#", "email""#, "", "", ""),
+        PASSED,
+    );
+    // Web's clone also holds ledger, a service whose document names
+    // `email`, as when one change adds a field to two services. A
+    // document sends nothing.
+    let web = shop.path().join("web");
+    write(
+        &web.join("mod.lm"),
+        "module web\n\nimport * as http from lemma.http\n\nexport service ledger {\n    operations: http.openapi(\"ledger/openapi.json\")\n}\n\nexport service web {\n    index: { include: [\"src\"] }\n}\n",
+    );
+    write(
+        &web.join("ledger/openapi.json"),
+        r#"{ "openapi": "3.0.0", "info": { "title": "L", "version": "1" }, "paths": {
+  "/v1/entries": { "post": { "operationId": "addEntry",
+    "requestBody": { "content": { "application/json": { "schema": { "type": "object",
+      "properties": { "email": { "type": "string" } } } } } },
+    "responses": { "200": { "description": "ok" } } } } } }"#,
+    );
+    commit(&web, "add ledger");
+
+    let findings = found(shop.path());
+
+    assert_eq!(
+        findings,
+        [
+            finding(
+                Severity::Error,
+                "consumer_misses_new_required_field",
+                "enveloped"
+            ),
+            finding(
+                Severity::Error,
+                "consumer_misses_new_required_field",
+                "passed"
+            ),
+            finding(
+                Severity::Error,
+                "consumer_misses_new_required_field",
+                "spread"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_field_required_under_one_given_a_value_from_elsewhere_is_a_warning() {
     let calls = "export async function passedProfile(name: string, profile: Profile) {\n  return axios.post('/v1/users', { name, profile })\n}\n\nexport async function writtenProfile(name: string, bio: string) {\n  return axios.post('/v1/users', { name, profile: { bio } })\n}\n";
     let shop = workspace_with(
