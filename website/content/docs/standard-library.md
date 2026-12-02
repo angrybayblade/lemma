@@ -37,6 +37,7 @@ HTTP contracts between services, their generated clients and consumers.
 - relation `required_request_field`: `(operation: Text, field: Text, leaf: Text)`
 - relation `response_field`: `(operation: Text, field: Text, leaf: Text)`
 - relation `field_under`: `(field: Text, above: Text)`
+- relation `field_in`: `(field: Text, name: Text)`
 - relation `route`: `(service: Text, method: Text, path: Text, file: Text, line: Int)`
 - relation `code_names_path`: `(service: Text, path: Text)`
 - relation `client_operation`: `(client: Text, chain: Text, method: Text, path: Text, file: Text, line: Int)`
@@ -46,7 +47,8 @@ HTTP contracts between services, their generated clients and consumers.
 - relation `calls_client`: `(consumer: Text, chain: Text, file: Text, line: Int)`
 - relation `mentions`: `(scope: Text, name: Text)`
 - relation `calls_function`: `(scope: Text, name: Text)`
-- relation `reads_result`: `(file: Text, line: Int, name: Text)`
+- relation `reads_result`: `(file: Text, line: Int, name: Text, under: Text)`
+- relation `reads_result_at_top`: `(file: Text, line: Int, name: Text, past: Text)`
 - relation `reads_result_directly`: `(file: Text, line: Int, name: Text)`
 - relation `passes_value`: `(file: Text, line: Int, key: Text)`
 - relation `named_around`: `(file: Text, service: Text, name: Text)`
@@ -88,8 +90,9 @@ HTTP contracts between services, their generated clients and consumers.
 - rule `outermost_removed_request_field`: `(op: Text, fld: Text, leaf: Text)`
 - rule `removed_under_response_field`: `(op: Text, fld: Text)`
 - rule `outermost_removed_response_field`: `(op: Text, fld: Text, leaf: Text)`
-- rule `removed_response_name`: `(op: Text, fld: Text, n: Text)`
+- rule `removed_response_part`: `(op: Text, fld: Text, part: Text)`
 - rule `below_response_field`: `(op: Text, fld: Text)`
+- rule `top_response_name`: `(op: Text, n: Text)`
 - rule `reads_removed_response_field`: `(f: Text, l: Int, op: Text, fld: Text)`
 - rule `strict_in_scope`: `(f: Text, n: Text)`
 - rule `loose_union`: `(f: Text, u: Text)`

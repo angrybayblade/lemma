@@ -17,6 +17,15 @@
 //! envelope around a body has too (`res.status`, `result.data`). Nothing
 //! read through the response object's own parts is kept
 //! (`res.headers.allow`, `r.history[0].status_code`).
+//!
+//! A name deeper in says which field it is by the step before it:
+//! `body.customer.email` reads `email` under `customer`, and no other
+//! field named `email`. A name is at the top of the body only where the
+//! step before it is known to give the body: a call that parses it
+//! (`(await res.json()).id`), or the part of a response object or an
+//! envelope that holds it (`res.data.id`). Past any other step
+//! (`called.val.id`, with `val` a wrapper's own envelope) the code does
+//! not show where in the body the name is.
 
 use tree_sitter::Node;
 
@@ -32,17 +41,39 @@ pub struct ResultRead {
     pub first_line: u32,
     /// The last line of the call.
     pub last_line: u32,
+    /// For a name two or more steps off the result, the name of the step
+    /// before it: `customer` for `email` in `body.customer.email`. Empty
+    /// where that step is a call.
+    #[serde(default)]
+    pub under: String,
+    /// Whether the step before it is known to give the body, so the name
+    /// is at the top of the body.
+    #[serde(default)]
+    pub is_at_top: bool,
 }
 
 /// A variable holding a call's result, or a value read off one: the lines
-/// of the call, the steps from it to the value, and whether a step went
-/// into one of the response object's own parts rather than the body.
-#[derive(Debug, Clone, Copy)]
+/// of the call, the steps from it to the value, the last of those steps,
+/// and whether a step went into one of the response object's own parts
+/// rather than the body.
+#[derive(Debug, Clone)]
 pub(super) struct ResultValue {
     first_line: u32,
     last_line: u32,
     depth: u32,
     is_outside_body: bool,
+    last: Step,
+}
+
+/// The step that led to a value read off a call's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// None: the value is the result.
+    Result,
+    /// A property or a string key.
+    Name(String),
+    /// A call on the value before, parsing the body or not.
+    Call { parses_body: bool },
 }
 
 /// The fewest steps off a call's result at which a name is taken for a
@@ -53,6 +84,14 @@ const BODY_DEPTH: u32 = 2;
 /// code commonly uses (`fetch`, axios, requests, httpx): names read
 /// through one of them, first step off a result, are not body fields.
 const RESPONSE_PARTS: [&str; 6] = ["headers", "request", "history", "raw", "cookies", "config"];
+
+/// The parts of a response object or of a generated client's envelope
+/// that hold the body: a name read just past one, first step off a
+/// result, is at the top of the body.
+const BODY_PARTS: [&str; 2] = ["data", "body"];
+
+/// Methods of a response object that parse its body.
+const BODY_CALLS: [&str; 1] = ["json"];
 
 /// Names a response object has in those clients, or an envelope a
 /// generated client puts around a body (`{ data, error, response }`): one
@@ -115,14 +154,14 @@ impl Walk<'_> {
                 let key = (function, self.text(pattern).to_owned());
                 self.results.insert(key, result);
             }
-            "object_pattern" => self.bind_pattern(pattern, result, function.as_ref()),
+            "object_pattern" => self.bind_pattern(pattern, &result, function.as_ref()),
             _ => {}
         }
     }
 
     /// `{ data, items: list }`: each key is read one step past `result`,
     /// and each variable holds what its key read.
-    fn bind_pattern(&mut self, pattern: Node<'_>, result: ResultValue, function: Option<&String>) {
+    fn bind_pattern(&mut self, pattern: Node<'_>, result: &ResultValue, function: Option<&String>) {
         for child in Self::children(pattern) {
             let (key, variable) = match child.kind() {
                 "shorthand_property_identifier_pattern" => (Some(child), Some(child)),
@@ -138,11 +177,10 @@ impl Walk<'_> {
                 continue;
             };
             let name = self.text(key).to_owned();
-            let read = step(result, Some(&name));
-            self.record_result_read(name, read);
+            self.record_result_read(&name, result);
             if let Some(variable) = variable {
                 let key = (function.cloned(), self.text(variable).to_owned());
-                self.results.insert(key, read);
+                self.results.insert(key, step(result, Some(&name)));
             }
         }
     }
@@ -178,22 +216,33 @@ impl Walk<'_> {
         let Some(result) = self.result_value(base) else {
             return;
         };
-        let read = step(result, Some(&name));
-        self.record_result_read(name, read);
+        self.record_result_read(&name, &result);
     }
 
-    fn record_result_read(&mut self, name: String, read: ResultValue) {
-        if read.is_outside_body || !is_identifier(&name) {
+    /// Records `name` as read one step past `base`.
+    fn record_result_read(&mut self, name: &str, base: &ResultValue) {
+        let read = step(base, Some(name));
+        if read.is_outside_body || !is_identifier(name) {
             return;
         }
         let is_one_step = read.depth < BODY_DEPTH;
-        if is_one_step && RESPONSE_NAMES.contains(&name.as_str()) {
+        if is_one_step && RESPONSE_NAMES.contains(&name) {
             return;
         }
+        let (under, is_at_top) = match &base.last {
+            Step::Result => (String::new(), false),
+            Step::Name(part) => (
+                part.clone(),
+                base.depth == 1 && BODY_PARTS.contains(&&**part),
+            ),
+            Step::Call { parses_body } => (String::new(), *parses_body),
+        };
         let read = ResultRead {
-            name,
+            name: name.to_owned(),
             first_line: read.first_line,
             last_line: read.last_line,
+            under,
+            is_at_top,
         };
         if is_one_step {
             self.facts.direct_result_reads.push(read);
@@ -217,7 +266,7 @@ impl Walk<'_> {
             }
             "identifier" => {
                 let key = (self.enclosing_function(node), self.text(node).to_owned());
-                self.results.get(&key).copied()
+                self.results.get(&key).cloned()
             }
             "member_expression" | "attribute" => {
                 let object = node.child_by_field_name("object")?;
@@ -225,7 +274,7 @@ impl Walk<'_> {
                     .child_by_field_name("property")
                     .or_else(|| node.child_by_field_name("attribute"))
                     .map(|property| self.text(property));
-                Some(step(self.result_value(object)?, property))
+                Some(step(&self.result_value(object)?, property))
             }
             "subscript_expression" | "subscript" => {
                 let object = node
@@ -234,7 +283,7 @@ impl Walk<'_> {
                 let base = self.result_value(object)?;
                 // `items[0]` stays where `items` was; `body["items"]` steps.
                 Some(match self.subscript_key(node) {
-                    Some(key) => step(base, Some(&key)),
+                    Some(key) => step(&base, Some(&key)),
                     None => base,
                 })
             }
@@ -244,19 +293,28 @@ impl Walk<'_> {
     }
 
     /// The result of the call `node`: a step past what it was called on,
-    /// as `res.json()` is past `res`, or a fresh result.
+    /// as `res.json()` is past `res`, through the key `body.get("items")`
+    /// takes, or a fresh result.
     fn call_result(&self, node: Node<'_>) -> ResultValue {
+        let taken = self.get_key(node).and_then(|key| {
+            let receiver = Self::get_receiver(node)?;
+            Some(step(&self.result_value(receiver)?, Some(&key)))
+        });
+        if let Some(taken) = taken {
+            return taken;
+        }
         let called_on = node
             .child_by_field_name("function")
             .and_then(|function| self.result_value(function));
         if let Some(base) = called_on {
-            return step(base, None);
+            return step(&base, None);
         }
         ResultValue {
             first_line: line_of(node.start_position().row),
             last_line: line_of(node.end_position().row),
             depth: 0,
             is_outside_body: false,
+            last: Step::Result,
         }
     }
 
@@ -300,13 +358,22 @@ fn is_called(node: Node<'_>) -> bool {
     })
 }
 
-/// `value` one step further, through `name` where the step reads one.
-fn step(value: ResultValue, name: Option<&str>) -> ResultValue {
+/// `value` one step further: through `name` where the step reads one, by
+/// a call on it otherwise, which parses the body where the method called
+/// is one that does (`res.json()`).
+fn step(value: &ResultValue, name: Option<&str>) -> ResultValue {
     let enters_part = value.depth == 0 && name.is_some_and(|name| RESPONSE_PARTS.contains(&name));
+    let last = match name {
+        Some(name) => Step::Name(name.to_owned()),
+        None => Step::Call {
+            parses_body: matches!(&value.last, Step::Name(method) if BODY_CALLS.contains(&&**method)),
+        },
+    };
     ResultValue {
         depth: value.depth + 1,
         is_outside_body: value.is_outside_body || enters_part,
-        ..value
+        last,
+        ..*value
     }
 }
 
@@ -330,6 +397,94 @@ mod tests {
             .into_iter()
             .map(|read| (read.name, read.first_line, read.last_line))
             .collect()
+    }
+
+    /// The names `source` reads two or more steps off call results, each
+    /// with the name it is under and whether it is at the top of the body.
+    fn placed_reads(file: &str, source: &str) -> Vec<(String, String, bool)> {
+        let mut extractor = Extractor::new().unwrap();
+        let facts = extract(file, source, &CodeOptions::default(), &mut extractor).unwrap();
+        facts
+            .result_reads
+            .into_iter()
+            .map(|read| (read.name, read.under, read.is_at_top))
+            .collect()
+    }
+
+    fn placed(name: &str, under: &str, is_at_top: bool) -> (String, String, bool) {
+        (name.to_owned(), under.to_owned(), is_at_top)
+    }
+
+    #[test]
+    fn a_name_deeper_in_is_read_under_the_step_before_it() {
+        let typescript = "const created = await client.configs.create(input)\nexport const id = created.settings.id\n";
+        let python = "created = client.configs.create(input)\nid = created.settings.id\n";
+
+        for (file, source) in [("configs.ts", typescript), ("configs.py", python)] {
+            assert_eq!(
+                placed_reads(file, source),
+                [placed("id", "settings", false)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_taken_with_get_is_the_name_a_deeper_read_is_under() {
+        let chained =
+            "resp = requests.get(url)\nemail = resp.json().get(\"customer\", {}).get(\"email\")\n";
+        let held = "resp = requests.get(url)\ndata = resp.json().get(\"data\", {})\nid = data.get(\"id\")\n";
+
+        assert_eq!(
+            placed_reads("a.py", chained),
+            [
+                placed("customer", "", true),
+                placed("email", "customer", false)
+            ]
+        );
+        assert_eq!(
+            placed_reads("b.py", held),
+            [placed("data", "", true), placed("id", "data", false)]
+        );
+    }
+
+    #[test]
+    fn a_name_past_what_gives_the_body_is_at_its_top() {
+        let held = "const res = await axios.get(url)\nexport const id = res.data.id\n";
+        let taken = "const { data } = await axios.get(url)\nexport const id = data.id\n";
+        let parsed = "const res = await fetch(url)\nexport const id = (await res.json()).id\n";
+        let python = "resp = requests.get(url)\nid = resp.json()[\"id\"]\n";
+
+        assert_eq!(placed_reads("a.ts", held), [placed("id", "data", true)]);
+        assert_eq!(placed_reads("b.ts", taken), [placed("id", "data", true)]);
+        assert_eq!(placed_reads("c.ts", parsed), [placed("id", "", true)]);
+        assert_eq!(placed_reads("d.py", python), [placed("id", "", true)]);
+    }
+
+    #[test]
+    fn a_name_past_an_envelope_of_the_codes_own_is_not_at_the_top() {
+        // `val` is a wrapper's envelope, and `response` the response
+        // object a generated client hands back beside the body.
+        let wrapped = "const called = await attempt(() => client.POST(url))\nconst { data, error, response } = called.val\nexport const failed = response.status === 429\n";
+        let failed = "const result = await wrap(post(body))\nconst upstream = result.val.cause\nexport const conflict = upstream.status === 409\n";
+        let other = "const called = await call()\nexport const id = called.find(wanted).id\n";
+
+        assert_eq!(
+            placed_reads("a.ts", wrapped),
+            [
+                placed("data", "val", false),
+                placed("error", "val", false),
+                placed("response", "val", false),
+                placed("status", "response", false),
+            ]
+        );
+        assert_eq!(
+            placed_reads("b.ts", failed),
+            [
+                placed("cause", "val", false),
+                placed("status", "cause", false)
+            ]
+        );
+        assert_eq!(placed_reads("c.ts", other), [placed("id", "", false)]);
     }
 
     /// The names `source` reads one step off call results.

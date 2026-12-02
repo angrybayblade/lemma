@@ -514,6 +514,80 @@ fn a_removed_field_read_one_step_off_a_result_is_an_error_at_the_top_of_the_resp
 }
 
 #[test]
+fn a_removed_field_is_read_by_a_name_only_under_the_field_it_sits_in() {
+    // `amount` goes from the top of the response. `inBody` and `parsed`
+    // read it there, past the part of a response that holds the body
+    // and past the call that parses it. `underOwner` reads another
+    // value's `amount`, and `wrapped` reads through an envelope of the
+    // code's own, which does not show where in the body the name is.
+    let calls = "export async function inBody(http: Http) {\n  const res = await http.get('/v1/invoices')\n  return res.data.amount\n}\n\nexport async function parsed() {\n  const res = await fetch('/v1/invoices')\n  return (await res.json()).amount\n}\n\nexport async function underOwner(http: Http) {\n  const invoice = await http.get('/v1/invoices')\n  return invoice.owner.amount\n}\n\nexport async function wrapped(http: Http) {\n  const called = await attempt(() => http.get('/v1/invoices'))\n  const { amount } = called.val\n  return amount\n}\n";
+    let shop = workspace(
+        &document("", "", "", AMOUNT_AND_STATUS),
+        &document("", "", "", ""),
+        calls,
+    );
+
+    let findings = found(shop.path());
+
+    assert_eq!(
+        findings,
+        [
+            finding(
+                Severity::Error,
+                "consumer_reads_removed_response_field",
+                "inBody"
+            ),
+            finding(
+                Severity::Error,
+                "consumer_reads_removed_response_field",
+                "parsed"
+            ),
+            finding(
+                Severity::Warning,
+                "consumer_uses_removed_response_field",
+                "underOwner"
+            ),
+            finding(
+                Severity::Warning,
+                "consumer_uses_removed_response_field",
+                "wrapped"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_removed_field_under_another_is_read_under_that_fields_name() {
+    // `customer.email` goes. `nested` reads it; `other` reads the
+    // `email` of a field the response does not have.
+    let calls = "export async function nested(http: Http) {\n  const res = await http.get('/v1/invoices')\n  return res.data.customer.email\n}\n\nexport async function other(http: Http) {\n  const res = await http.get('/v1/invoices')\n  return res.data.owner.email\n}\n";
+    let before = document("", "", "", "");
+    let after = before.replace(
+        r#""customer": { "type": "object", "properties": { "email": { "type": "string" } } }"#,
+        r#""customer": { "type": "object", "properties": { "name": { "type": "string" } } }"#,
+    );
+    let shop = workspace(&before, &after, calls);
+
+    let findings = found(shop.path());
+
+    assert_eq!(
+        findings,
+        [
+            finding(
+                Severity::Error,
+                "consumer_reads_removed_response_field",
+                "nested"
+            ),
+            finding(
+                Severity::Warning,
+                "consumer_uses_removed_response_field",
+                "other"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_name_from_deeper_in_the_response_read_one_step_off_a_result_stays_a_warning() {
     let calls = "export async function email(http: Http) {\n  const invoice = await http.get('/v1/invoices')\n  return invoice.email\n}\n";
     let before = document("", "", "", "");

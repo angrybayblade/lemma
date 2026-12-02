@@ -31,7 +31,7 @@ use lemma_logic::{Atom, Literal, ReferenceEngine, Request, Rule, Term, Value};
 
 /// Input relations written from consumer files: read, in change-driven
 /// evaluation, only for the files a finding can rest on.
-const SELECTED_INPUTS: [&str; 15] = [
+const SELECTED_INPUTS: [&str; 16] = [
     "calls_path",
     "calls_client",
     "client_operation",
@@ -43,6 +43,7 @@ const SELECTED_INPUTS: [&str; 15] = [
     "addressed_to",
     "part_of_service",
     "reads_result",
+    "reads_result_at_top",
     "reads_result_directly",
     "passes_value",
     "named_around",
@@ -62,12 +63,13 @@ const WRITTEN_WITH_CALLS: [&str; 1] = ["addressed_to"];
 
 /// Consumer facts about one scope (a file or a function in it): complete
 /// for every file read.
-const SCOPED_INPUTS: [&str; 8] = [
+const SCOPED_INPUTS: [&str; 9] = [
     "mentions",
     "calls_function",
     "in_file",
     "named",
     "reads_result",
+    "reads_result_at_top",
     "reads_result_directly",
     "passes_value",
     "named_around",

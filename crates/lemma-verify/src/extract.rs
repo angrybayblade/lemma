@@ -1706,13 +1706,23 @@ fn operation_facts(
 }
 
 /// Says which field paths `field` is under, so a rule can tell a field
-/// that was removed from one that went with a field above it.
+/// that was removed from one that went with a field above it, and the
+/// name of the field it sits directly in, so a rule can tell it from
+/// another field of its name.
 fn write_fields_above(field: &str, snapshots: &[&str], writer: &mut FactWriter<'_>) {
-    for above in fields_above(field) {
+    let above = fields_above(field);
+    for above in &above {
         writer.add(
             "field_under",
             snapshots,
             &[Arg::Text(field), Arg::Text(above)],
+        );
+    }
+    if let Some(nearest) = above.last() {
+        writer.add(
+            "field_in",
+            snapshots,
+            &[Arg::Text(field), Arg::Text(leaf(nearest))],
         );
     }
 }
@@ -2206,23 +2216,31 @@ fn write_result_reads(
     facts: &CodeFacts,
     writer: &mut FactWriter<'_>,
 ) {
-    let relations = [
-        ("reads_result", &facts.result_reads),
-        ("reads_result_directly", &facts.direct_result_reads),
-    ];
-    for (relation, reads) in relations {
-        for read in reads {
-            for line in read.first_line..=read.last_line {
-                writer.add(
-                    relation,
-                    scope.snapshots,
-                    &[
-                        Arg::Text(file_id),
-                        Arg::Number(i64::from(line)),
-                        Arg::Text(&read.name),
-                    ],
-                );
+    for read in &facts.result_reads {
+        for line in read.first_line..=read.last_line {
+            let read_under = [
+                Arg::Text(file_id),
+                Arg::Number(i64::from(line)),
+                Arg::Text(&read.name),
+                Arg::Text(&read.under),
+            ];
+            writer.add("reads_result", scope.snapshots, &read_under);
+            if read.is_at_top {
+                writer.add("reads_result_at_top", scope.snapshots, &read_under);
             }
+        }
+    }
+    for read in &facts.direct_result_reads {
+        for line in read.first_line..=read.last_line {
+            writer.add(
+                "reads_result_directly",
+                scope.snapshots,
+                &[
+                    Arg::Text(file_id),
+                    Arg::Number(i64::from(line)),
+                    Arg::Text(&read.name),
+                ],
+            );
         }
     }
 }

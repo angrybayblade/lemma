@@ -22,6 +22,10 @@ export relation response_field(operation: Text, field: Text, leaf: Text)
 // A field path and each field path above it: `team.owner.id` is under
 // `team` and `team.owner`, and `items[].id` under `items`.
 export relation field_under(field: Text, above: Text)
+// The name of the field a field sits directly in: `owner` for
+// `team.owner.id`, and `items` for `items[].id`. A field at the top has
+// none.
+export relation field_in(field: Text, name: Text)
 export relation route(service: Text, method: Text, path: Text, file: Text, line: Int)
 // A path of a service's spec its route code names, whole or as a router's
 // prefix and a path under it, whether or not a route is read from it.
@@ -36,10 +40,17 @@ export relation mentions(scope: Text, name: Text)
 // The function a function is called by, named on its own or through
 // `this`, `self` or an imported module; or the file outside functions.
 export relation calls_function(scope: Text, name: Text)
-// A name read off what the call at a file's line returned, deep enough
-// to be a field of the response body: `body.status` after
-// `const body = await res.json()`.
-export relation reads_result(file: Text, line: Int, name: Text)
+// A name read off what the call at a file's line returned, two or more
+// steps away, with the name of the step before it: `email` under
+// `customer` in `body.customer.email`. `under` is empty where that step
+// is a call.
+export relation reads_result(file: Text, line: Int, name: Text, under: Text)
+// Such a name read where the step before it is known to give the body,
+// so the name is at the top of the body: past a call that parses it
+// (`(await res.json()).id`, with `past` empty), or past the part of a
+// response object or an envelope that holds it (`res.data.id`, with
+// `past` being `data`).
+export relation reads_result_at_top(file: Text, line: Int, name: Text, past: Text)
 // A name read one step off what the call at a file's line returned: a
 // field of the response body if the call returned the body itself, as a
 // generated client's method does (`invoice.amount` after
@@ -314,14 +325,14 @@ export rule outermost_removed_response_field(op: Text, fld: Text, leaf: Text) {
         !removed_under_response_field(op, fld)
 }
 
-// The names a removal takes from a response: the outermost removed
-// field's own, and those of the fields that went with it.
-export rule removed_response_name(op: Text, fld: Text, n: Text) {
-    (op, fld, n) :- outermost_removed_response_field(op, fld, n)
-    (op, fld, n) :-
-        outermost_removed_response_field(op, fld, leaf),
+// The fields a removal takes from a response: the outermost removed
+// field, and those that went with it.
+export rule removed_response_part(op: Text, fld: Text, part: Text) {
+    (op, fld, fld) :- outermost_removed_response_field(op, fld, _)
+    (op, fld, below) :-
+        outermost_removed_response_field(op, fld, _),
         field_under@base(below, fld),
-        removed_response_field(op, below, n)
+        removed_response_field(op, below, _)
 }
 
 // A response field that sits under another: `customer.email`, and not
@@ -333,17 +344,37 @@ export rule below_response_field(op: Text, fld: Text) {
         response_field@base(op, above, _)
 }
 
+// The name of a field at the top of an operation's response.
+export rule top_response_name(op: Text, n: Text) {
+    (op, n) :-
+        response_field@base(op, fld, n),
+        !below_response_field(op, fld)
+}
+
 // The call at a file's line reads, off what it returned, a removed
-// response field or a field that went with it: `invoice.customer.email`
-// reads `email` deep enough to be a field of the body, and so reads the
-// removed `customer`. One step off the result, only a removed field at
-// the top of the response is read (`invoice.amount`): a call that
-// returned the body itself gives its top fields there, and a name from
-// deeper in the response found there would be another value's.
+// response field or a field that went with it. Two or more steps off the
+// result, a name is the field of that name under the step before it:
+// `invoice.customer.email` reads `customer.email`, and so reads the
+// removed `customer`, where `invoice.owner.email` reads another field. A
+// name is a field at the top of the response where the step before it is
+// known to give the body (`res.data.amount`), unless the response has a
+// field of that step's own name, which the name would then sit under.
+// One step off the result, only a removed field at the top of the
+// response is read (`invoice.amount`): a call that returned the body
+// itself gives its top fields there, and a name from deeper in the
+// response found there would be another value's.
 export rule reads_removed_response_field(f: Text, l: Int, op: Text, fld: Text) {
     (f, l, op, fld) :-
-        removed_response_name(op, fld, n),
-        reads_result(f, l, n)
+        removed_response_part(op, fld, part),
+        response_field@base(op, part, n),
+        field_in@base(part, above),
+        reads_result(f, l, n, above)
+    (f, l, op, fld) :-
+        removed_response_part(op, fld, part),
+        response_field@base(op, part, n),
+        !below_response_field(op, part),
+        reads_result_at_top(f, l, n, past),
+        !top_response_name(op, past)
     (f, l, op, fld) :-
         outermost_removed_response_field(op, fld, n),
         !below_response_field(op, fld),
