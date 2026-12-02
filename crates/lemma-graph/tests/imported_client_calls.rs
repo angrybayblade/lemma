@@ -3,7 +3,8 @@
 //! on an imported class (`ChargesService.create()`). The operation the
 //! service removes is reported at each such caller, whether the import
 //! names the client's package or one of its files in the same repository,
-//! in full and change-driven evaluation alike.
+//! in full and change-driven evaluation alike. And calls through a chain
+//! of a client built from classes, where two classes share a name.
 
 #![allow(clippy::unwrap_used, reason = "test setup should fail loudly")]
 
@@ -28,6 +29,38 @@ export const createCharge = (options) => (options.client ?? client).post({ url: 
 export class ChargesService {\n\
   public static create(options) {\n\
     return (options.client ?? client).post({ url: '/v1/charges', ...options });\n\
+  }\n\
+}\n";
+
+/// A client of classes reached through members, where the generator met
+/// two groups named `charges` and numbered the second class: `Charges`,
+/// behind `sdk.audit.charges`, lists charges, and `Charges2`, behind
+/// `sdk.charges`, creates one.
+const CLASSES: &str = "import { Base } from './client.gen';\n\
+export class Charges extends Base {\n\
+  save(options) {\n\
+    return (options.client ?? this.client).get({ url: '/v1/charges', ...options });\n\
+  }\n\
+}\n\
+export class Audit extends Base {\n\
+  private _charges?: Charges;\n\
+  get charges(): Charges {\n\
+    return this._charges ??= new Charges({ client: this.client });\n\
+  }\n\
+}\n\
+export class Charges2 extends Base {\n\
+  save(options) {\n\
+    return (options.client ?? this.client).post({ url: '/v1/charges', ...options });\n\
+  }\n\
+}\n\
+export class Sdk extends Base {\n\
+  private _audit?: Audit;\n\
+  get audit(): Audit {\n\
+    return this._audit ??= new Audit({ client: this.client });\n\
+  }\n\
+  private _charges?: Charges2;\n\
+  get charges(): Charges2 {\n\
+    return this._charges ??= new Charges2({ client: this.client });\n\
   }\n\
 }\n";
 
@@ -243,4 +276,21 @@ fn a_client_committed_beside_its_callers_is_reached_through_its_index_file() {
 
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("POST /v1/charges"), "{errors:?}");
+}
+
+#[test]
+fn a_chain_reaches_the_class_its_members_lead_to_whatever_the_class_is_called() {
+    let consumer = "import { makeSdk } from './sdk';\n\nconst sdk = makeSdk();\n\nexport async function pay() {\n  return sdk.charges.save({ body: { amount: 1 } });\n}\n\nexport async function audit() {\n  return sdk.audit.charges.save({});\n}\n";
+    let workspace = with_a_client_package(consumer);
+    write(&workspace.path().join("client/src/sdk.gen.ts"), CLASSES);
+
+    let errors = errors_at(workspace.path(), "src/pay.ts");
+
+    // The service removes `POST /v1/charges`, which `sdk.charges.save`
+    // makes; `sdk.audit.charges.save` makes the `GET` it keeps.
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("::pay calls POST /v1/charges"),
+        "{errors:?}"
+    );
 }

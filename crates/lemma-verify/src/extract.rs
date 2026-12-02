@@ -548,6 +548,7 @@ fn client_methods(client: &str, facts: &CodeFacts) -> Vec<ClientMethod> {
                 .unwrap_or_default();
             Some(ClientMethod {
                 client: client.to_owned(),
+                accessors: crate::clients::accessors(&symbol, &facts.held_classes),
                 symbol,
                 method: reference.method.clone(),
                 path: reference.path.clone(),
@@ -613,6 +614,7 @@ fn methods_calling(issuing: &[ClientMethod], facts: &CodeFacts) -> Vec<ClientMet
         }
         for (function, issuer) in next {
             found.push(ClientMethod {
+                accessors: crate::clients::accessors(&function, &facts.held_classes),
                 symbol: function.clone(),
                 names: BTreeSet::new(),
                 holder: Some(
@@ -3875,6 +3877,7 @@ mod tests {
             line,
             names: BTreeSet::new(),
             holder: None,
+            accessors: BTreeSet::new(),
         };
         let get = method("GET", "/v3/session_options", 96);
         let post = method("POST", "/v3/session_options", 140);

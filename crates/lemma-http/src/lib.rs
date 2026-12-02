@@ -13,8 +13,8 @@ mod tsconfig;
 
 pub use aliases::implied_aliases;
 pub use code::{
-    ClientCall, CodeError, CodeFacts, CodeOptions, ImportBinding, Location, MemberCall, Mention,
-    MethodPath, Mount, PathReference, Reexport, RequestArguments, ResultRead, SchemaUnion,
+    ClientCall, CodeError, CodeFacts, CodeOptions, HeldClass, ImportBinding, Location, MemberCall,
+    Mention, MethodPath, Mount, PathReference, Reexport, RequestArguments, ResultRead, SchemaUnion,
     SchemaUse, UnreadRequest, extract, facts_language, facts_of,
 };
 pub use openapi::{

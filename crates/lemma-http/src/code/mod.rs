@@ -10,6 +10,7 @@ mod based;
 mod fetch;
 mod given;
 mod go;
+mod held;
 mod joined;
 mod nesting;
 mod registration;
@@ -22,6 +23,7 @@ mod zod;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use given::RequestArguments;
+pub use held::HeldClass;
 pub use relative::UnreadRequest;
 pub use results::ResultRead;
 pub use zod::{SchemaUnion, SchemaUse};
@@ -226,6 +228,10 @@ pub struct CodeFacts {
     /// unique.
     #[serde(default)]
     pub named_bases: Vec<String>,
+    /// The members of the file's classes that hold another class (see
+    /// [`HeldClass`]). Sorted, unique.
+    #[serde(default)]
+    pub held_classes: Vec<HeldClass>,
     /// The requests made by a call whose arguments were read, each with
     /// what it is given that is not written out at the call (see
     /// [`RequestArguments`]). Sorted by line, one a line.
@@ -308,6 +314,8 @@ fn sorted(mut facts: CodeFacts) -> CodeFacts {
     facts.unread_requests.dedup();
     facts.named_bases.sort();
     facts.named_bases.dedup();
+    facts.held_classes.sort();
+    facts.held_classes.dedup();
     facts.imports.sort();
     facts.imports.dedup();
     facts.imported_names = facts
@@ -702,6 +710,7 @@ impl Walk<'_> {
                 self.router_definition(node);
             }
             "assignment_expression" => self.bind_result(node),
+            "class_declaration" | "abstract_class_declaration" => self.hold_classes(node),
             "required_parameter" | "optional_parameter" | "typed_parameter" => {
                 self.router_parameter(node);
             }

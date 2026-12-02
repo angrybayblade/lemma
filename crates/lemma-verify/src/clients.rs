@@ -68,6 +68,11 @@ pub(crate) struct ClientMethod {
     /// calls that one (`Client.GetTask` calling `NewGetTaskRequest`);
     /// `None` where it issues the request itself.
     pub holder: Option<String>,
+    /// The members through which its class is reached from the classes of
+    /// its file that hold it, normalized: `billing` and `invoices` for a
+    /// method of the class behind `client.billing.invoices`. Empty where
+    /// no class of the file holds its class.
+    pub accessors: BTreeSet<String>,
 }
 
 impl ClientMethod {
@@ -86,19 +91,57 @@ impl ClientMethod {
     }
 
     /// The names its resource goes by, normalized: the directories and
-    /// stem of its file, and its enclosing names.
+    /// stem of its file, and the members its class is reached through.
+    /// Where no class of the file holds its class, its enclosing names
+    /// stand in for them: a class is then named in a chain as it is
+    /// called, or by its file. A class that is held is named by its
+    /// members alone, since a generator numbers the second class of a
+    /// name (`Invoices2`) and callers still write `invoices`.
     pub(crate) fn resource_names(&self) -> BTreeSet<String> {
         let file = self
             .file
             .rsplit_once('.')
             .map_or(self.file.as_str(), |(stem, _)| stem);
-        let enclosing = self.symbol.rsplit_once('.').map_or("", |(outer, _)| outer);
-        file.split('/')
-            .chain(enclosing.split('.'))
+        let mut names: BTreeSet<String> = file
+            .split('/')
             .map(normalized)
             .filter(|name| !name.is_empty())
-            .collect()
+            .collect();
+        if self.accessors.is_empty() {
+            let enclosing = self.symbol.rsplit_once('.').map_or("", |(outer, _)| outer);
+            names.extend(
+                enclosing
+                    .split('.')
+                    .map(normalized)
+                    .filter(|name| !name.is_empty()),
+            );
+        } else {
+            names.extend(self.accessors.iter().cloned());
+        }
+        names
     }
+}
+
+/// The members through which the class enclosing `symbol` is reached from
+/// the classes that hold it, by `held`, normalized; empty for a function,
+/// or a class nothing holds.
+pub(crate) fn accessors(symbol: &str, held: &[lemma_http::HeldClass]) -> BTreeSet<String> {
+    let Some((enclosing, _)) = symbol.rsplit_once('.') else {
+        return BTreeSet::new();
+    };
+    let class = enclosing.rsplit('.').next().unwrap_or(enclosing);
+    let mut names = BTreeSet::new();
+    let mut reached = BTreeSet::from([class]);
+    let mut to_follow = vec![class];
+    while let Some(class) = to_follow.pop() {
+        for holding in held.iter().filter(|holding| holding.class == class) {
+            names.insert(normalized(&holding.member));
+            if reached.insert(holding.holder.as_str()) {
+                to_follow.push(holding.holder.as_str());
+            }
+        }
+    }
+    names
 }
 
 /// An operation a generated client's function may be named after.
@@ -539,6 +582,7 @@ mod tests {
             line: 1,
             names: BTreeSet::new(),
             holder: None,
+            accessors: BTreeSet::new(),
         }
     }
 
@@ -662,6 +706,62 @@ mod tests {
         let found = clients.resolve(&call("this.client.tools.list"));
 
         assert_eq!(found.map(|found| found.path.as_str()), Some("/v1/tools"));
+    }
+
+    fn held(holder: &str, member: &str, class: &str) -> lemma_http::HeldClass {
+        lemma_http::HeldClass {
+            holder: holder.to_owned(),
+            member: member.to_owned(),
+            class: class.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_class_is_reached_through_every_member_on_the_way_to_it() {
+        let holding = [
+            held("Sdk", "_admin", "Admin"),
+            held("Admin", "audit", "Audit"),
+            held("Audit", "invoices", "Invoices"),
+            held("Sdk", "invoices", "Invoices2"),
+        ];
+
+        let nested = accessors("Invoices.list", &holding);
+        let top = accessors("Invoices2.list", &holding);
+        let unheld = accessors("Sdk.ping", &holding);
+        let function = accessors("listTools", &holding);
+
+        assert_eq!(
+            nested,
+            BTreeSet::from(["admin", "audit", "invoices"].map(str::to_owned))
+        );
+        assert_eq!(top, BTreeSet::from(["invoices".to_owned()]));
+        assert_eq!(unheld, BTreeSet::new());
+        assert_eq!(function, BTreeSet::new());
+    }
+
+    #[test]
+    fn a_held_class_is_named_by_its_members_and_not_by_its_own_name() {
+        let through = |symbol: &str, http: &str, path: &str, members: &[&str]| ClientMethod {
+            accessors: members.iter().map(|member| (*member).to_owned()).collect(),
+            ..method(symbol, http, path, "src/sdk.gen.ts")
+        };
+        let clients = only_methods(vec![
+            through(
+                "Invoices.list",
+                "POST",
+                "/v1/audit/invoices",
+                &["admin", "audit", "invoices"],
+            ),
+            through("Invoices2.list", "GET", "/v1/invoices", &["invoices"]),
+        ]);
+
+        let top = clients.resolve(&call("client.invoices.list")).unwrap();
+        let nested = clients
+            .resolve(&call("client._admin.audit.invoices.list"))
+            .unwrap();
+
+        assert_eq!(top.path, "/v1/invoices");
+        assert_eq!(nested.path, "/v1/audit/invoices");
     }
 
     #[test]
