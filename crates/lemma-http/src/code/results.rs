@@ -130,10 +130,16 @@ impl Walk<'_> {
     /// `const x = await call(...)`, `x = call(...)`, `const { data } =
     /// await call(...)`, or a value read off such a variable: binds the
     /// variables to the result, and records the names a destructuring
-    /// pattern reads.
+    /// pattern reads. A variable assigned anything else holds a result no
+    /// longer, where the assignment always happens and the new value is
+    /// not made from the old (`body = body or {}`): one made on a branch
+    /// (`if (!res) res = cached`) leaves the result there on the others.
+    /// A declaration of anything else does not unbind it: in TypeScript
+    /// it declares another variable of the name, in a block or a
+    /// callback, and the one holding the result is read again after it.
     pub(super) fn bind_result(&mut self, node: Node<'_>) {
         let (pattern, value) = match node.kind() {
-            "assignment" => (
+            "assignment" | "assignment_expression" => (
                 node.child_by_field_name("left"),
                 node.child_by_field_name("right"),
             ),
@@ -145,10 +151,19 @@ impl Walk<'_> {
         let (Some(pattern), Some(value)) = (pattern, value) else {
             return;
         };
+        let function = self.enclosing_function(node);
+        let is_assignment = matches!(node.kind(), "assignment" | "assignment_expression");
         let Some(result) = self.result_value(value) else {
+            let replaces = is_assignment
+                && pattern.kind() == "identifier"
+                && !is_conditional(node)
+                && !self.names(value, self.text(pattern));
+            if replaces {
+                let key = (function, self.text(pattern).to_owned());
+                self.results.remove(&key);
+            }
             return;
         };
-        let function = self.enclosing_function(node);
         match pattern.kind() {
             "identifier" => {
                 let key = (function, self.text(pattern).to_owned());
@@ -318,6 +333,16 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether `node` names the variable `name` anywhere in it.
+    fn names(&self, node: Node<'_>, name: &str) -> bool {
+        if node.kind() == "identifier" {
+            return self.text(node) == name;
+        }
+        Self::children(node)
+            .into_iter()
+            .any(|child| self.names(child, name))
+    }
+
     /// The string key of `body["items"]`.
     fn subscript_key(&self, node: Node<'_>) -> Option<String> {
         let index = node
@@ -345,6 +370,56 @@ impl Walk<'_> {
         node.child_by_field_name("function")?
             .child_by_field_name("object")
     }
+}
+
+/// Statements and expressions whose parts may not run: a part of one
+/// happens on some paths only.
+const CONDITIONAL_KINDS: [&str; 16] = [
+    "if_statement",
+    "else_clause",
+    "elif_clause",
+    "conditional_expression",
+    "ternary_expression",
+    "try_statement",
+    "catch_clause",
+    "except_clause",
+    "for_statement",
+    "for_in_statement",
+    "while_statement",
+    "do_statement",
+    "switch_statement",
+    "match_statement",
+    "boolean_operator",
+    "binary_expression",
+];
+
+/// Nodes a function's body starts at: what lies above one does not run
+/// with it.
+const FUNCTION_KINDS: [&str; 7] = [
+    "function_declaration",
+    "function_expression",
+    "arrow_function",
+    "method_definition",
+    "generator_function_declaration",
+    "function_definition",
+    "lambda",
+];
+
+/// Whether `node` runs only on some paths through its function: inside a
+/// branch, a loop, a `try`, or the right side of `&&`, `||` or `??`.
+fn is_conditional(node: Node<'_>) -> bool {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        let kind = parent.kind();
+        if FUNCTION_KINDS.contains(&kind) {
+            return false;
+        }
+        if CONDITIONAL_KINDS.contains(&kind) {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 /// Whether `node` is the function of the call around it, as `items.map`
@@ -527,6 +602,45 @@ mod tests {
         let found = reads("src/items.ts", source);
 
         assert_eq!(found, vec![read("items", 2, 4)]);
+    }
+
+    #[test]
+    fn a_result_assigned_to_a_variable_declared_earlier_is_followed() {
+        let source = "export async function detail(id: string) {\n  let log: Log\n  try {\n    log = await fetchLog(id)\n  } catch (error) {\n    throw wrapped(error)\n  }\n  return log.totalDuration\n}\n";
+
+        let found = direct_reads("src/logs.ts", source);
+
+        assert_eq!(found, vec![read("totalDuration", 4, 4)]);
+    }
+
+    #[test]
+    fn a_variable_given_another_value_holds_the_result_no_longer() {
+        let typescript = "export async function detail(id: string) {\n  let log = await fetchLog(id)\n  log = cached\n  return log.totalDuration\n}\n";
+        let python = "def detail(id):\n    log = fetch_log(id)\n    log = cached\n    return log.total_duration\n";
+
+        assert_eq!(direct_reads("src/logs.ts", typescript), vec![]);
+        assert_eq!(direct_reads("app/logs.py", python), vec![]);
+    }
+
+    #[test]
+    fn a_variable_of_the_same_name_declared_in_a_callback_leaves_the_result_bound() {
+        let source = "export function useDetails() {\n  const { data } = useQuery({\n    refetchInterval: (query) => {\n      const data = query.state.data;\n      return data ? 0 : 1000;\n    },\n  });\n  return data?.shape;\n}\n";
+
+        let found = reads("src/details.ts", source);
+
+        assert_eq!(found, vec![read("shape", 2, 7)]);
+    }
+
+    #[test]
+    fn a_variable_given_another_value_on_one_branch_still_holds_the_result() {
+        let typescript = "export async function invoice(id: string) {\n  let inv = await getInvoice(id)\n  if (!inv) inv = EMPTY\n  return inv.customer.email\n}\n";
+        let python = "def invoice(id):\n    body = get_invoice(id)\n    body = body or {}\n    return body.customer.email\n";
+
+        assert_eq!(
+            reads("src/invoice.ts", typescript),
+            vec![read("email", 2, 2)]
+        );
+        assert_eq!(reads("app/invoice.py", python), vec![read("email", 2, 2)]);
     }
 
     #[test]

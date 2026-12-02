@@ -701,6 +701,7 @@ impl Walk<'_> {
                 self.bind_result(node);
                 self.router_definition(node);
             }
+            "assignment_expression" => self.bind_result(node),
             "required_parameter" | "optional_parameter" | "typed_parameter" => {
                 self.router_parameter(node);
             }
