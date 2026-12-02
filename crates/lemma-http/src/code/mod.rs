@@ -625,7 +625,6 @@ const HTTP_CLIENTS: [&str; 13] = [
     "request",
 ];
 
-/// Keys whose value is sample data in an API document.
 /// TypeScript nodes holding a type, where a string is part of the type.
 const TYPE_POSITIONS: [&str; 6] = [
     "type_alias_declaration",
@@ -636,7 +635,33 @@ const TYPE_POSITIONS: [&str; 6] = [
     "literal_type",
 ];
 
+/// Keys whose value is sample data in an API document.
 const EXAMPLE_KEYS: [&str; 2] = ["example", "examples"];
+
+/// Keys whose value names an entry of a client-side cache of responses,
+/// written as the request that fills it (`queryKey: ["get", "/v1/users"]`).
+/// Beside a `queryFn`, which makes the request, the key only names it;
+/// alone, the client's default query function may request the key itself.
+const CACHE_KEYS: [&str; 1] = ["queryKey"];
+
+/// The key beside a cache key that makes the request it names.
+const CACHE_FETCHERS: [&str; 1] = ["queryFn"];
+
+/// Methods of a client-side cache that read, refresh or drop entries named
+/// by their keys, and request nothing themselves: what they are given
+/// names a request, and is not one.
+const CACHE_METHODS: [&str; 10] = [
+    "invalidateQueries",
+    "refetchQueries",
+    "removeQueries",
+    "resetQueries",
+    "cancelQueries",
+    "getQueryData",
+    "setQueryData",
+    "getQueriesData",
+    "setQueriesData",
+    "getQueryState",
+];
 
 /// Keys that give a route object the code serving it: an object with a
 /// method, a `url` and one of them is a Fastify route, without one a
@@ -710,11 +735,43 @@ impl Walk<'_> {
 
     /// Whether `node` is a pair whose key is `example` or `examples`.
     fn is_example_pair(&self, node: Node<'_>) -> bool {
+        self.is_pair_keyed(node, &EXAMPLE_KEYS)
+    }
+
+    /// Whether `node` is a cache key beside the function that makes its
+    /// request.
+    fn is_named_cache_key(&self, node: Node<'_>) -> bool {
+        if !self.is_pair_keyed(node, &CACHE_KEYS) {
+            return false;
+        }
+        let Some(object) = node.parent() else {
+            return false;
+        };
+        let mut cursor = object.walk();
+        object
+            .named_children(&mut cursor)
+            .any(|sibling| self.is_pair_keyed(sibling, &CACHE_FETCHERS))
+    }
+
+    /// Whether `node` calls a method of a client-side cache that only names
+    /// requests (see [`CACHE_METHODS`]).
+    fn is_cache_call(&self, node: Node<'_>) -> bool {
+        if node.kind() != "call_expression" {
+            return false;
+        }
+        node.child_by_field_name("function")
+            .filter(|function| function.kind() == "member_expression")
+            .and_then(|function| function.child_by_field_name("property"))
+            .is_some_and(|method| CACHE_METHODS.contains(&self.text(method)))
+    }
+
+    /// Whether `node` is a pair whose key is one of `keys`.
+    fn is_pair_keyed(&self, node: Node<'_>, keys: &[&str]) -> bool {
         if node.kind() != "pair" {
             return false;
         }
         node.child_by_field_name("key")
-            .is_some_and(|key| EXAMPLE_KEYS.contains(&self.text(key).trim_matches(['"', '\''])))
+            .is_some_and(|key| keys.contains(&self.text(key).trim_matches(['"', '\''])))
     }
 
     /// `{ method: 'get', path: '/v1/users' }`: a route declaration in a
@@ -1492,6 +1549,11 @@ impl Walk<'_> {
         if is_bare_string_statement(node) || self.is_example_pair(node) {
             return;
         }
+        // A cache key names the request whose response an entry holds, to
+        // read or drop the entry: the request is sent where it is made.
+        if self.is_named_cache_key(node) || self.is_cache_call(node) {
+            return;
+        }
         // A type names a path to describe it, as `paths["/v1/x"]["post"]`
         // does for a generated client's types; types request nothing.
         if TYPE_POSITIONS.contains(&node.kind()) {
@@ -1875,6 +1937,45 @@ mod tests {
         for facts in found {
             assert_eq!(facts.path_references, []);
         }
+    }
+
+    #[test]
+    fn a_path_in_a_cache_key_is_not_a_call() {
+        let source = "export function refresh(queryClient: QueryClient) {\n  return queryClient.invalidateQueries({ queryKey: ['get', '/v1/links'] })\n}\n";
+
+        let found = facts("links.tsx", source);
+
+        assert_eq!(found.path_references, []);
+    }
+
+    #[test]
+    fn a_path_given_to_a_cache_method_is_not_a_call() {
+        let source = "export function seed(queryClient: QueryClient, links: Link[]) {\n  queryClient.setQueryData(['get', '/v1/links'], links)\n}\n";
+
+        let found = facts("links.tsx", source);
+
+        assert_eq!(found.path_references, []);
+    }
+
+    #[test]
+    fn a_cache_key_with_no_query_function_beside_it_is_still_a_call() {
+        // The client's default query function requests the key.
+        let source = "export const links = () => useQuery({ queryKey: ['/v1/links'] })\n";
+
+        let found = facts("links.tsx", source);
+
+        assert_eq!(found.path_references.len(), 1);
+        assert_eq!(found.path_references[0].path, "/v1/links");
+    }
+
+    #[test]
+    fn a_request_beside_its_cache_key_is_still_a_call() {
+        let source = "export const links = () => useQuery({\n  queryKey: ['get', '/v1/links'],\n  queryFn: () => fetch('/v1/links'),\n})\n";
+
+        let found = facts("links.tsx", source);
+
+        assert_eq!(found.path_references.len(), 1);
+        assert_eq!(found.path_references[0].location.line, 3);
     }
 
     #[test]
