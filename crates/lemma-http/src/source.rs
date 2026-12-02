@@ -684,14 +684,169 @@ pub fn file_exists(
     Ok(output.status.success() && output.stdout.trim_ascii() == b"blob")
 }
 
-/// Whether some file of `repository` at `commit`, or in its working
-/// directory, holds `word` as a whole word, the files under `excluded`
+/// Those of `words` some file of `repository` at `commit`, or in its
+/// working directory, holds as a whole word, the files under `excluded`
 /// left out. Every text file counts, whatever its language, and in a
 /// working directory those not yet tracked that Git does not ignore.
 ///
 /// A name nobody writes anywhere cannot be sent by anybody: this is how a
-/// request passed from one function to another is known to lack it.
-pub fn holds_word(
+/// request passed from one function to another is known to lack it. The
+/// files are read once for all the words made of letters, digits and
+/// underscores, which is nearly all of them, and once more for each other
+/// word.
+pub fn written_words(
+    repository: &Path,
+    commit: Option<&str>,
+    words: &BTreeSet<String>,
+    excluded: &[String],
+) -> Result<BTreeSet<String>, SourceError> {
+    let (plain, other): (Vec<&String>, Vec<&String>) = words
+        .iter()
+        .filter(|word| !word.is_empty())
+        .partition(|word| is_plain_word(word));
+    let mut written = BTreeSet::new();
+    for together in plain.chunks(WORDS_PER_SEARCH) {
+        written.extend(plain_words_written(repository, commit, together, excluded)?);
+    }
+    for word in other {
+        if holds_word(repository, commit, word, excluded)? {
+            written.insert(word.clone());
+        }
+    }
+    Ok(written)
+}
+
+/// How many words one search looks for: enough for any real change, and
+/// few enough for one pattern on a command line.
+const WORDS_PER_SEARCH: usize = 256;
+
+/// Whether `word` is made of the characters Git counts as a word's:
+/// ASCII letters, digits and underscores.
+fn is_plain_word(word: &str) -> bool {
+    word.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Those of the plain `words` (see [`is_plain_word`]) some file holds as
+/// a whole word, found in one reading of the files and no further than
+/// the file that holds the last of them.
+///
+/// The words are one pattern of alternatives. Given a pattern each, Git
+/// tries them one after another on every line, and thirty words cost
+/// thirty readings. Of alternatives that start at the same place the
+/// longest is matched, which for plain words is the whole word or none.
+fn plain_words_written(
+    repository: &Path,
+    commit: Option<&str>,
+    words: &[&String],
+    excluded: &[String],
+) -> Result<BTreeSet<String>, SourceError> {
+    let mut command = search_for_any(repository, commit, words, excluded);
+    let failed_to_run = |source| SourceError::Io {
+        path: repository.to_owned(),
+        source,
+    };
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed_to_run)?;
+    let (matches, complaints) = (child.stdout.take(), child.stderr.take());
+    // What Git complains of is read beside its matches, so that it never
+    // waits for one to be read while this waits for the other.
+    let (written, complaint) = std::thread::scope(|scope| {
+        let complaint = scope.spawn(|| {
+            let mut complaint = String::new();
+            if let Some(mut complaints) = complaints {
+                let _ = complaints.read_to_string(&mut complaint);
+            }
+            complaint
+        });
+        let written =
+            matches.map_or_else(|| Ok(BTreeSet::new()), |matches| matched(matches, words));
+        if written
+            .as_ref()
+            .is_ok_and(|written| written.len() == words.len())
+        {
+            // Nothing is left to learn from the rest of the files. A
+            // child that has already exited cannot be killed, which is
+            // as well.
+            let _ = child.kill();
+        }
+        (written, complaint.join().unwrap_or_default())
+    });
+    let written = written.map_err(failed_to_run)?;
+    let status = child.wait().map_err(failed_to_run)?;
+    if written.len() == words.len() {
+        return Ok(written);
+    }
+    // Git exits with 1 when nothing matches, and higher when it failed.
+    match status.code() {
+        Some(0 | 1) => Ok(written),
+        _ => Err(SourceError::Git {
+            repository: repository.to_owned(),
+            message: complaint.trim().to_owned(),
+        }),
+    }
+}
+
+/// The search that prints each match of one of the plain `words`, a line
+/// each.
+fn search_for_any(
+    repository: &Path,
+    commit: Option<&str>,
+    words: &[&String],
+    excluded: &[String],
+) -> Command {
+    let alternatives = words
+        .iter()
+        .map(|word| word.as_str())
+        .collect::<Vec<_>>()
+        .join("|");
+    let mut command = Command::new("git");
+    // Each line must be the word alone, whatever the user's configuration
+    // adds to Git's output by default (line numbers, columns, colour).
+    command.arg("-C").arg(repository).args([
+        "grep",
+        "--only-matching",
+        "-h",
+        "--no-line-number",
+        "--no-column",
+        "--color=never",
+        "--word-regexp",
+        "--extended-regexp",
+        "-I",
+    ]);
+    if commit.is_none() {
+        command.arg("--untracked");
+    }
+    command.args(["-e", &alternatives]);
+    command.args(commit);
+    command.args(["--", "."]);
+    command.args(excluded.iter().map(|path| format!(":(exclude){path}")));
+    command
+}
+
+/// Those of `words` among the lines of `matches`, each line one word Git
+/// matched, read no further than the last of them.
+fn matched(matches: impl Read, words: &[&String]) -> std::io::Result<BTreeSet<String>> {
+    let mut written = BTreeSet::new();
+    for line in BufReader::new(matches).split(b'\n') {
+        let line = line?;
+        if let Some(word) = words.iter().find(|word| word.as_bytes() == line) {
+            written.insert((*word).clone());
+        }
+        if written.len() == words.len() {
+            break;
+        }
+    }
+    Ok(written)
+}
+
+/// Whether some file holds `word` as a whole word, for a word that is not
+/// plain: its own reading of the files.
+fn holds_word(
     repository: &Path,
     commit: Option<&str>,
     word: &str,
@@ -1141,36 +1296,101 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
+    fn words(words: &[&str]) -> BTreeSet<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
     #[test]
-    fn a_word_is_found_whole_in_any_file_outside_the_excluded_paths() {
+    fn words_are_found_whole_in_any_file_outside_the_excluded_paths() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         std::fs::create_dir_all(root.join("api")).unwrap();
         std::fs::create_dir_all(root.join("web")).unwrap();
-        std::fs::write(root.join("api/openapi.json"), "{ \"mcp_url\": {} }").unwrap();
-        std::fs::write(root.join("web/form.vue"), "const mcp_url_old = 1\n").unwrap();
+        std::fs::write(root.join("api/openapi.json"), "{ \"due_on\": {} }").unwrap();
+        std::fs::write(root.join("web/form.vue"), "const due_on_old = paid_on\n").unwrap();
         git_in(root, &["init", "-q"]);
         git_in(root, &["add", "."]);
         git_in(root, &["commit", "-q", "-m", "start"]);
         let outside_the_api = ["api".to_owned()];
+        let asked = words(&["due_on", "paid_on", "sent_on"]);
 
-        let anywhere = holds_word(root, Some("HEAD"), "mcp_url", &[]).unwrap();
-        let committed = holds_word(root, Some("HEAD"), "mcp_url", &outside_the_api).unwrap();
-        std::fs::write(root.join("web/new.ts"), "send({ mcp_url })\n").unwrap();
-        let still_committed = holds_word(root, Some("HEAD"), "mcp_url", &outside_the_api).unwrap();
-        let working = holds_word(root, None, "mcp_url", &outside_the_api).unwrap();
+        let anywhere = written_words(root, Some("HEAD"), &asked, &[]).unwrap();
+        let committed = written_words(root, Some("HEAD"), &asked, &outside_the_api).unwrap();
+        std::fs::write(root.join("web/new.ts"), "send({ due_on })\n").unwrap();
+        let still_committed = written_words(root, Some("HEAD"), &asked, &outside_the_api).unwrap();
+        let working = written_words(root, None, &asked, &outside_the_api).unwrap();
 
-        assert!(anywhere);
-        assert!(!committed, "`mcp_url_old` is another word");
-        assert!(!still_committed);
-        assert!(working, "a file not yet tracked counts");
+        assert_eq!(anywhere, words(&["due_on", "paid_on"]));
+        assert_eq!(
+            committed,
+            words(&["paid_on"]),
+            "`due_on_old` is another word"
+        );
+        assert_eq!(still_committed, words(&["paid_on"]));
+        assert_eq!(
+            working,
+            words(&["due_on", "paid_on"]),
+            "a file not yet tracked counts"
+        );
+    }
+
+    #[test]
+    fn a_word_that_starts_another_is_found_only_where_it_stands_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(root.join("form.ts"), "send({ due_on, paid })\n").unwrap();
+        std::fs::write(root.join("notes.md"), "sets x-request-id\n").unwrap();
+        git_in(root, &["init", "-q"]);
+        git_in(root, &["add", "."]);
+        git_in(root, &["commit", "-q", "-m", "start"]);
+        let asked = words(&[
+            "due",
+            "due_on",
+            "paid",
+            "paid_on",
+            "x-request-id",
+            "x-request",
+        ]);
+
+        let written = written_words(root, Some("HEAD"), &asked, &[]).unwrap();
+
+        assert_eq!(
+            written,
+            words(&["due_on", "paid", "x-request", "x-request-id"])
+        );
+    }
+
+    #[test]
+    fn words_are_found_whatever_the_configuration_adds_to_the_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(root.join("form.ts"), "send({ due_on })\n").unwrap();
+        git_in(root, &["init", "-q"]);
+        git_in(root, &["config", "grep.lineNumber", "true"]);
+        git_in(root, &["config", "grep.column", "true"]);
+        git_in(root, &["config", "color.grep", "always"]);
+        git_in(root, &["add", "."]);
+        git_in(root, &["commit", "-q", "-m", "start"]);
+
+        let written = written_words(root, Some("HEAD"), &words(&["due_on", "paid_on"]), &[]);
+
+        assert_eq!(written.unwrap(), words(&["due_on"]));
+    }
+
+    #[test]
+    fn a_search_for_no_word_finds_none() {
+        let directory = tempfile::tempdir().unwrap();
+
+        let written = written_words(directory.path(), Some("HEAD"), &BTreeSet::new(), &[]);
+
+        assert_eq!(written.unwrap(), BTreeSet::new());
     }
 
     #[test]
     fn a_directory_that_is_no_repository_cannot_be_searched() {
         let directory = tempfile::tempdir().unwrap();
 
-        let searched = holds_word(directory.path(), Some("HEAD"), "mcp_url", &[]);
+        let searched = written_words(directory.path(), Some("HEAD"), &words(&["due_on"]), &[]);
 
         assert!(searched.is_err());
     }

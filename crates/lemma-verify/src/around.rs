@@ -11,8 +11,8 @@
 //! generated client, and the code of the service that requires it.
 //!
 //! The search reads every file of a clone, so it is made only where its
-//! answer can change a finding (`extract::named_around`), and once per
-//! name and commit.
+//! answer can change a finding (`extract::named_around`), and once for
+//! all the names a service newly requires.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,15 +57,17 @@ impl Required {
     }
 }
 
-/// One search: a clone, the commit read, the service and the name.
-type Search = (PathBuf, Option<String>, String, String);
+/// One search: a clone, the commit read, and the service whose names
+/// were looked for.
+type Search = (PathBuf, Option<String>, String);
 
 /// The newly required names, and which consumers' repositories write them.
 pub(crate) struct Around<'m> {
     manifest: &'m Manifest,
     newly: BTreeMap<String, BTreeSet<String>>,
-    /// Searches made, since several consumers may share a clone.
-    searched: RefCell<BTreeMap<Search, bool>>,
+    /// The names each search found, since several consumers may share a
+    /// clone.
+    searched: RefCell<BTreeMap<Search, BTreeSet<String>>>,
 }
 
 impl<'m> Around<'m> {
@@ -87,18 +89,19 @@ impl<'m> Around<'m> {
         commit: Option<&str>,
     ) -> Vec<(String, String)> {
         let started = std::time::Instant::now();
-        let asked = self.newly.iter().flat_map(|(service, names)| {
-            let silent = silent_paths(self.manifest, service, &repository.path);
-            names
-                .iter()
-                .filter_map(move |name| Some((service, name, silent.clone()?)))
-        });
-        let named: Vec<(String, String)> = asked
-            .filter(|(service, name, silent)| {
-                self.is_named(repository, commit, (service, name), silent)
-            })
-            .map(|(service, name, _)| (service.clone(), name.clone()))
-            .collect();
+        let mut named = Vec::new();
+        for (service, names) in &self.newly {
+            let Some(silent) = silent_paths(self.manifest, service, &repository.path) else {
+                continue;
+            };
+            let written = self.written(repository, commit, (service, names), &silent);
+            named.extend(
+                names
+                    .iter()
+                    .filter(|name| written.contains(*name))
+                    .map(|name| (service.clone(), name.clone())),
+            );
+        }
         if !self.newly.is_empty() {
             log::debug!(
                 "searched {} for newly required names in {:.0?}: {} written there",
@@ -110,24 +113,35 @@ impl<'m> Around<'m> {
         named
     }
 
-    fn is_named(
+    /// Those of `names`, newly required by `service`, that a file of
+    /// `repository` outside `silent` writes: one reading of its files for
+    /// all of them.
+    fn written(
         &self,
         repository: &Repository,
         commit: Option<&str>,
-        (service, name): (&String, &String),
+        (service, names): (&String, &BTreeSet<String>),
         silent: &[String],
-    ) -> bool {
+    ) -> BTreeSet<String> {
         let search = (
             repository.path.clone(),
             commit.map(str::to_owned),
             service.clone(),
-            name.clone(),
         );
         if let Some(found) = self.searched.borrow().get(&search) {
-            return *found;
+            return found.clone();
         }
-        let found = lemma_http::holds_word(&repository.path, commit, name, silent).unwrap_or(true);
-        self.searched.borrow_mut().insert(search, found);
+        let found = lemma_http::written_words(&repository.path, commit, names, silent)
+            .unwrap_or_else(|error| {
+                // What cannot be ruled out may be sent: every name counts
+                // as written, and the finding is a warning, not an error.
+                log::debug!(
+                    "could not search {} for newly required names, so each counts as written: {error}",
+                    repository.path.display()
+                );
+                names.clone()
+            });
+        self.searched.borrow_mut().insert(search, found.clone());
         found
     }
 }
