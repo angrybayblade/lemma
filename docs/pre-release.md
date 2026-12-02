@@ -112,6 +112,12 @@ Behaviors run your code through checkers. They work end to end, and the tutorial
 | No Windows build | Does not run natively on Windows | Use WSL |
 | Soufflé is optional and not bundled | `lemma check` is about six times slower without it, same results | `brew install souffle` |
 
+## New since rc4, not yet released
+
+From the first team's use of rc4.
+
+- **A change that newly requires many names is checked in seconds again.** To tell whether a caller may be setting a newly required name, Lemma searches the consumer's repository for the word. It searched every consumer for every name, once while reading the change and again each time it traced what a problem affects, where the answer is not used. On a consumer with very many files, a change that newly required dozens of names took many minutes, nearly all of it this search. A repository is now searched only when a request Lemma read in it is passed a value built elsewhere, and only while reading the change. The findings are the same.
+
 ## New in rc4
 
 Most of it came from the first team's use of rc3, and is about which findings are errors: an error where the code shows the break, a warning where the break may be there and the code read does not show it.

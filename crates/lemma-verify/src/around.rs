@@ -8,6 +8,10 @@
 //! the few names a change newly requires, each consumer's repository is
 //! searched for the word, outside the files of the service that requires
 //! it: its documents and its own code name it, and send nothing.
+//!
+//! The search reads every file of a clone, so it is made only where its
+//! answer can change a finding (`extract::named_around`), and once per
+//! name and commit.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

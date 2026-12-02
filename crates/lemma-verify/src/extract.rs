@@ -256,8 +256,7 @@ fn extract_with(
     for (name, repository) in consumers {
         for mut snapshot in snapshots(manifest, repository, &system, &clients, specs) {
             snapshot.selection = selection.as_ref();
-            let named = around.named_in(repository, snapshot.commit);
-            consumer((name, repository), &snapshot, named, writer, extractor)?;
+            consumer((name, repository), &snapshot, &around, writer, extractor)?;
         }
     }
     extractor.counts.log();
@@ -1887,7 +1886,7 @@ const BOTH: [&str; 2] = ["base", "head"];
 fn consumer(
     (name, repository): (&str, &Repository),
     snapshot: &Snapshot<'_>,
-    named_around: Vec<(String, String)>,
+    around: &crate::around::Around<'_>,
     writer: &mut FactWriter<'_>,
     extractor: &mut FactReader,
 ) -> Result<(), VerifyError> {
@@ -1920,7 +1919,7 @@ fn consumer(
         reexports: BTreeMap::new(),
         imports: read_import_aliases(repository, snapshot.commit, snapshot.specs)?,
         named_bases: BTreeSet::new(),
-        named_around,
+        named_around: Vec::new(),
     };
     let listed = files.len();
     let to_read = if snapshot.selection.is_some() {
@@ -1937,12 +1936,49 @@ fn consumer(
             .iter()
             .flat_map(|(_, facts)| facts.named_bases.iter().cloned())
             .collect(),
+        named_around: named_around(around, repository, snapshot, &read, writer),
         ..scope
     };
     for (path, facts) in &read {
         consumer_file(&scope, path, facts, writer);
     }
     Ok(())
+}
+
+/// The newly required names some file of `repository` writes, searched
+/// for only where the answer can change a finding: the run reads
+/// `named_around`, and a file read passes a request a value built
+/// elsewhere. A repository whose requests are all written out where they
+/// are sent, or that calls nothing the change touches, is not searched.
+fn named_around(
+    around: &crate::around::Around<'_>,
+    repository: &Repository,
+    snapshot: &Snapshot<'_>,
+    read: &[(String, Arc<CodeFacts>)],
+    writer: &FactWriter<'_>,
+) -> Vec<(String, String)> {
+    let is_read = snapshot
+        .names
+        .iter()
+        .any(|name| writer.wants("named_around", name));
+    if !is_read || !any_passes_a_value(read) {
+        return Vec::new();
+    }
+    around.named_in(repository, snapshot.commit)
+}
+
+/// Whether a request in one of the files `read` is passed a value built
+/// elsewhere.
+fn any_passes_a_value(read: &[(String, Arc<CodeFacts>)]) -> bool {
+    read.iter().any(|(_, facts)| passes_a_value(facts))
+}
+
+/// Whether a request of `facts` is passed a value built elsewhere.
+fn passes_a_value(facts: &CodeFacts) -> bool {
+    facts
+        .request_arguments
+        .iter()
+        .any(|request| !request.built_elsewhere.is_empty())
 }
 
 /// Each service's operations (`METHOD /path`) that no route declares,
@@ -2209,6 +2245,9 @@ fn write_request_arguments(
                 &[Arg::Text(file_id), Arg::Number(line), Arg::Text(key)],
             );
         }
+    }
+    if !passes_a_value(facts) {
+        return;
     }
     for (service, name) in &scope.named_around {
         writer.add(
@@ -3648,6 +3687,29 @@ mod tests {
             path: path.to_owned(),
             contents: String::new(),
         })
+    }
+
+    #[test]
+    fn only_a_request_passed_a_value_makes_its_repository_worth_searching() {
+        let request = |built_elsewhere: &[&str]| lemma_http::RequestArguments {
+            line: 3,
+            built_elsewhere: built_elsewhere
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect(),
+        };
+        let file = |requests: Vec<lemma_http::RequestArguments>| {
+            let facts = CodeFacts {
+                request_arguments: requests,
+                ..CodeFacts::default()
+            };
+            ("src/calls.ts".to_owned(), Arc::new(facts))
+        };
+        let written_out = [file(vec![request(&[])]), file(Vec::new())];
+        let passed = [file(vec![request(&[])]), file(vec![request(&["body"])])];
+
+        assert!(!any_passes_a_value(&written_out));
+        assert!(any_passes_a_value(&passed));
     }
 
     #[test]
