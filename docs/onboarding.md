@@ -240,7 +240,7 @@ Before you gate merges, check changes your team already made and compare the fin
 lemma check --change billing --last 50
 ```
 
-This checks the last 50 commits that changed `billing`'s contracts, one by one, each against the other repositories at their last commit before it. A contract change is a commit that touched a file the description reads a contract from: a service's documents, or a generator's `inputs`.
+This checks the last 50 commits that changed `billing`'s contracts, one by one, each against the other repositories at their last commit before it. A contract change is a commit that touched one of a service's committed documents. For a service that commits no document it is a commit that touched its generator's `inputs`, which also selects commits that changed code and no operation.
 
 ```text
 3f2a1c9e04 2026-03-02 remove search from the invoice list

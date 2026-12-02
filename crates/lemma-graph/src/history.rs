@@ -47,9 +47,9 @@ pub struct PastChange {
 
 /// The last `last` changes of the repository `options` names as its change,
 /// newest first: the commits on its checked-out history that touched a file
-/// its description reads a contract from, or every commit when it reads
-/// none from a file. Each comes with the other repositories' commits of the
-/// time.
+/// a change to which is a change to one of its contracts
+/// ([`contract_files`]), or every commit when there is no such file. Each
+/// comes with the other repositories' commits of the time.
 pub fn past_changes(
     root_file: &Path,
     options: &CheckOptions,
@@ -61,7 +61,10 @@ pub fn past_changes(
     };
     let repo = &repos[changed];
     let root = &repo.checkouts[HEAD].root;
-    let commits = commits_touching(root, &contract_files(&repo.files[HEAD]), last)?;
+    let is_committed =
+        |path: &str| lemma_http::file_exists(root, Some("HEAD"), path).unwrap_or(false);
+    let files = contract_files(&repo.files[HEAD], is_committed);
+    let commits = commits_touching(root, &files, last)?;
     commits
         .into_iter()
         .map(|commit| {
@@ -86,20 +89,31 @@ fn at_checked_out_commit(options: &CheckOptions) -> CheckOptions {
     options
 }
 
-/// The files and directories a repository's own services' contracts are
-/// read from, relative to its root; empty when a contract is read from the
-/// whole repository, or none from a file, so that every commit counts.
-fn contract_files(file: &LemmaFile) -> Vec<String> {
+/// The files and directories whose change is a change to one of a
+/// repository's own services' contracts, relative to its root. A service
+/// that commits its documents changes its contract where they change: the
+/// code they are generated from changes far more often, in commits that
+/// leave every operation as it was. A service with a generator and a
+/// document `is_committed` does not hold has only the generator's
+/// `inputs` to go by. Empty when such a generator reads the whole
+/// repository, so that every commit counts.
+fn contract_files(file: &LemmaFile, is_committed: impl Fn(&str) -> bool) -> Vec<String> {
     let mut files = BTreeSet::new();
     let own = file
         .services
         .iter()
         .filter(|(name, _)| !name.starts_with('#'));
     for (_, service) in own {
-        files.extend(service.exports.openapi.iter().cloned());
+        let documents = &service.exports.openapi;
+        files.extend(documents.iter().filter(|path| is_committed(path)).cloned());
         let Some(from_code) = &service.exports.operations_from else {
             continue;
         };
+        let commits_its_documents =
+            !documents.is_empty() && documents.iter().all(|path| is_committed(path));
+        if commits_its_documents {
+            continue;
+        }
         if from_code.inputs.is_empty() {
             return Vec::new();
         }
@@ -333,31 +347,65 @@ mod tests {
         service
     }
 
-    #[test]
-    fn contracts_are_read_from_documents_and_a_generators_inputs() {
-        let mut from_code = with_documents(&["openapi.json"]);
-        from_code.exports.operations_from = Some(OperationsFrom {
-            inputs: vec!["src/routes".to_owned()],
+    fn generated(mut service: Service, inputs: &[&str]) -> Service {
+        service.exports.operations_from = Some(OperationsFrom {
+            inputs: inputs.iter().map(|path| (*path).to_owned()).collect(),
             ..OperationsFrom::default()
         });
+        service
+    }
+
+    #[test]
+    fn a_contract_changes_where_its_committed_documents_do() {
         let file = described(&[
-            ("api", from_code),
+            (
+                "api",
+                generated(with_documents(&["openapi.json"]), &["src/routes"]),
+            ),
             ("admin", with_documents(&["admin.json"])),
             ("#other", with_documents(&["theirs.json"])),
         ]);
 
-        let files = contract_files(&file);
+        let files = contract_files(&file, |_| true);
 
-        assert_eq!(files, ["admin.json", "openapi.json", "src/routes"]);
+        assert_eq!(files, ["admin.json", "openapi.json"]);
+    }
+
+    #[test]
+    fn a_service_with_no_committed_document_goes_by_its_generators_inputs() {
+        let file = described(&[
+            ("api", generated(Service::default(), &["src/routes"])),
+            ("admin", with_documents(&["admin.json"])),
+        ]);
+
+        let files = contract_files(&file, |_| true);
+
+        assert_eq!(files, ["admin.json", "src/routes"]);
+    }
+
+    #[test]
+    fn a_generated_document_that_is_not_committed_leaves_the_generators_inputs() {
+        let file = described(&[
+            (
+                "api",
+                generated(with_documents(&["openapi.json"]), &["src/routes"]),
+            ),
+            ("admin", with_documents(&["admin.json"])),
+        ]);
+
+        let files = contract_files(&file, |path| path == "admin.json");
+
+        assert_eq!(files, ["admin.json", "src/routes"]);
     }
 
     #[test]
     fn a_generator_reading_the_whole_repository_makes_every_commit_count() {
-        let mut from_code = with_documents(&["openapi.json"]);
-        from_code.exports.operations_from = Some(OperationsFrom::default());
-        let file = described(&[("api", from_code)]);
+        let file = described(&[
+            ("api", generated(Service::default(), &[])),
+            ("admin", with_documents(&["admin.json"])),
+        ]);
 
-        let files = contract_files(&file);
+        let files = contract_files(&file, |_| true);
 
         assert_eq!(files, Vec::<String>::new());
     }
