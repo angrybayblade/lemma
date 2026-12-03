@@ -72,7 +72,7 @@ The selection loads exactly that reach.
 | `consumer_misses_new_required_field` / `consumer_may_miss_new_required_field` | anchored: `new_required_request_field`, plus `!sends` within context and `field_may_be_set_elsewhere`, as above |
 | `consumer_sends_removed_parameter` / `consumer_sends_ignored_parameter` | anchored: `removed_parameter`; `rejects_unknown_parameter` reads route facts, which are always read |
 | `consumer_sends_rejected_field` / `consumer_uses_removed_request_field` | anchored: `outermost_removed_request_field` |
-| `consumer_reads_removed_response_field` / `consumer_uses_removed_response_field` | anchored: `outermost_removed_response_field`; `reads_result` and `reads_result_directly` are written for every call of a file read, keyed by the file, and `reads_removed_response_field` joins them with the names the removal took, a relation about that file |
+| `consumer_reads_removed_response_field` / `consumer_uses_removed_response_field` | anchored: `outermost_removed_response_field`; `reads_result`, `reads_result_at_top` and `reads_result_directly` are written for every call of a file read, keyed by the file, and `reads_removed_response_field` joins them with the fields the removal took (`removed_response_part`) and where each sits (`field_in`), relations about the operation alone |
 | `consumer_calls_changed_operation` | anchored: `outermost_removed_request_field` |
 | `client_declares_removed_parameter` | always-read: client parameters |
 | `client_code_sends_removed_parameter` | always-read: client parameters and the names client methods use |

@@ -65,8 +65,10 @@ export relation reads_result_directly(file: Text, line: Int, name: Text)
 // (`headers`, `signal`) are left out.
 export relation passes_value(file: Text, line: Int, key: Text)
 // Some file of the file's repository writes a name that an operation of
-// the service newly requires, as a whole word, outside the service's own
-// documents and code. Only for names a change newly requires.
+// the service newly requires, as a whole word. The service's own code,
+// every document the description names and a generated client's code do
+// not count: they name fields and set none. Only for names a change
+// newly requires.
 export relation named_around(file: Text, service: Text, name: Text)
 // A call that looks like a request and was not read as a call of a path,
 // with why: `joined` (the path may go on past what is written),

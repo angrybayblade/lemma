@@ -13,6 +13,7 @@
 | `required_request_field` | operation, field path, last name | service specs: required in every enclosing object and every union branch |
 | `response_field` | operation, field path, last name | service specs, 2xx responses |
 | `field_under` | field path, a field path above it | service specs |
+| `field_in` | field path, name | service specs: the name of the field it sits directly in (`owner` for `team.owner.id`); none for a field at the top |
 | `strict_request` | operation | service specs: `additionalProperties: false` |
 | `route` | service, method, path, file, line | service route code (head only) |
 | `route_schema` | service, method, path, part (`body`/`query`), file, schema | service route code (head only) |
@@ -24,9 +25,11 @@
 | `calls_path` | consumer, method (`*` if unknown), path, file, line | service code: path strings and request calls |
 | `calls_client` | consumer, chain, file, line | service code: calls through client receivers and imported client functions |
 | `mentions` | scope, name | names used as fields: object keys, members, keyword arguments, dictionary keys, struct fields, JSON tags, and keys set by a call (`params.set("limit", n)`) |
-| `reads_result`, `reads_result_directly` | file, line, name | a name read off what the call at the line returned: two or more steps off it, or one step off it (names a response object has too, such as `status`, left out) |
+| `reads_result` | file, line, name, under | a name read two or more steps off what the call at the line returned, with the name of the step before it (`customer` for `email` in `body.customer.email`; empty where that step is a call) |
+| `reads_result_at_top` | file, line, name, past | such a name where the step before it gives the body: past a call that parses it (`past` empty) or past the `data` or `body` of a response object |
+| `reads_result_directly` | file, line, name | a name read one step off what the call at the line returned (names a response object has too, such as `status`, left out) |
 | `passes_value` | file, line, key | the request at the line is passed a value built elsewhere under the key; the empty key for a whole argument or a spread, and for a request no call was read for |
-| `named_around` | file, service, name | some file of the file's repository, outside the service's own, writes a name the service newly requires |
+| `named_around` | file, service, name | some file of the file's repository writes a name the service newly requires; the documents the description names and a generated client's code do not count |
 | `in_file` | scope, file | which file a consumer or function is in |
 | `imports` | file, imported file | relative and alias imports; for Go, files of one package |
 | `addressed_to` | path, service | a path called in code that is under a prefix the service owns, derived from its documents |
