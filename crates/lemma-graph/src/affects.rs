@@ -497,6 +497,12 @@ fn describe(affected: &[(usize, Affected)], links: &[impact::Link]) -> Vec<Impac
 fn node_label(node: &impact::Node) -> String {
     match node {
         impact::Node::Function { file, name, .. } => format!("{file}:{name}"),
+        impact::Node::Code {
+            repository,
+            file,
+            name,
+            ..
+        } => format!("{repository}:{file}:{name}"),
         impact::Node::Affected(Affected::Caller { location, .. }) => location.clone(),
         impact::Node::Affected(Affected::Operation { operation, .. }) => operation.clone(),
     }
@@ -550,6 +556,7 @@ pub(crate) fn read_routes(
             inline_mentions: inline_handler(&source, lines, index),
             passed_to_helper: site.passed_to_helper,
             source,
+            implementation: None,
         });
     }
     Ok(routes)

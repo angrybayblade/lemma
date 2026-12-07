@@ -426,16 +426,17 @@ pub(crate) struct GraphArgs {
     /// `function,method` for the calls without the fields and types used.
     #[arg(long, value_delimiter = ',', value_name = "KINDS")]
     pub only: Vec<SymbolKind>,
-    /// A workspace description: follow callers out of the repository too,
-    /// through the operations their handlers serve to the code in other
-    /// repositories that calls them, and on up. Runs inference over the
+    /// A workspace description: follow uses out of the repository too. Up,
+    /// through the operations the callers' handlers serve to the code in
+    /// other repositories that calls them; down, through the operations the
+    /// callees' code calls to the code serving them. Runs inference over the
     /// whole system, so it takes as long as `lemma check`.
     #[arg(long)]
     pub workspace: Option<PathBuf>,
-    /// Across a workspace, how many calls from other code to follow: 1
-    /// stops at the code calling the operations the handlers serve; each
-    /// more goes on through that code to its own operations and their
-    /// callers.
+    /// Across a workspace, how many operations to cross: 1 stops at the
+    /// code calling the operations the handlers serve (up), or serving the
+    /// operations the callees call (down); each more goes on through that
+    /// code to its own operations.
     #[arg(long, default_value_t = 1, value_name = "CALLS")]
     pub across: usize,
     #[command(flatten)]

@@ -310,7 +310,7 @@
   },
   {
     "name": "graph",
-    "description": "The call graph around a symbol: what uses it (callers) and what it uses (callees), to a depth, as a tree with each node's file and line. Use to see how a change spreads or how a request reaches a function. From a workspace, `workspace` follows callers into other repositories through the operations a handler serves.",
+    "description": "The call graph around a symbol: what uses it (callers) and what it uses (callees), to a depth, as a tree with each node's file and line. Use to see how a change spreads or how a request reaches a function. From a workspace, `workspace` follows callers into other repositories through the operations a handler serves, and callees through the operations their code calls to the code serving them.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -390,7 +390,7 @@
         },
         "workspace": {
           "type": "string",
-          "description": "A workspace mod.lm: follow callers out of the repository through the operations their handlers serve. Takes as long as a check."
+          "description": "A workspace mod.lm: follow uses out of the repository, callers through the operations their handlers serve and callees through the operations their code calls. Takes as long as a check."
         },
         "across": {
           "type": "integer",

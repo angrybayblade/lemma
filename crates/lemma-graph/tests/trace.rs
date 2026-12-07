@@ -81,6 +81,7 @@ fn handler() -> [Reached; 1] {
         node: "symbol:handler".to_owned(),
         file: "src/server.ts".to_owned(),
         line: 3,
+        name: "handler".to_owned(),
     }]
 }
 
