@@ -81,48 +81,57 @@ async function pin(id: string): Promise<void> {
     selected = null;
     redraw(null);
     renderer.fitAround(id);
-    if (chain.nodes.get(id)?.kind === "function") void makeExact(id, ask);
+    if (followsUses(chain.nodes.get(id)?.kind)) void followUses(id, ask);
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : String(error);
   }
 }
 
+/** Whether `lemma graph` can follow the uses of a node of `kind`. */
+function followsUses(kind: string | undefined): boolean {
+  return kind === "function" || kind === "operation";
+}
+
 /**
- * Asks for the chain through `id` again, with calls near it from the
- * language servers, and slides into it; unless something else was asked
- * meanwhile (`ask` no longer the latest).
+ * Replaces the map's chain through `id` with `lemma graph`'s across the
+ * workspace: first matched by name, then from the language servers, each
+ * sliding in when it arrives; unless something else was asked meanwhile
+ * (`ask` no longer the latest).
  */
-async function makeExact(id: string, ask: number): Promise<void> {
+async function followUses(id: string, ask: number): Promise<void> {
   const name = chain?.nodes.get(id)?.label ?? id;
-  const byName = chain?.nodes.size ?? 0;
-  status.textContent = `${status.textContent} · asking language servers…`;
-  say(
-    byName <= 1
-      ? `No calls to or from ${name} matched by name. Asking the language servers; the first answer can take half a minute while they start.`
-      : `Asking the language servers which calls near ${name} are exact…`,
-  );
-  renderer.pulse(id);
-  try {
-    const found = pinnedChain(await fetchChain(id, true));
-    if (ask !== asked || pinned !== id) return;
-    chain = found;
-    redraw(id);
-    status.textContent = `${String(found.nodes.size)} on its chain · calls near it exact`;
-    say(
-      found.nodes.size <= 1
-        ? `The language servers found nothing that calls ${name} or that it calls.`
-        : null,
-    );
-  } catch (error) {
-    if (ask !== asked || pinned !== id) return;
-    renderer.pulse(null);
-    const reason = error instanceof Error ? error.message : String(error);
-    status.textContent = `${String(byName)} on its chain · by name`;
-    say(
-      byName <= 1
-        ? `Nothing calls ${name} or is called by it by name, and the language servers could not answer: ${reason}`
-        : `Calls stay matched by name; the language servers could not answer: ${reason}`,
-    );
+  const isCurrent = (): boolean => ask === asked && pinned === id;
+  const steps = [
+    {
+      source: "names",
+      asking: `Following the uses of ${name} across the workspace; the first answer can take half a minute while the daemon reads it.`,
+      done: "by name across the workspace",
+    },
+    {
+      source: "exact",
+      asking: null,
+      done: "exact across the workspace",
+    },
+  ] as const;
+  for (const step of steps) {
+    status.textContent = `${String(chain?.nodes.size ?? 0)} on its chain · ${step.source === "names" ? "following uses…" : "asking language servers…"}`;
+    say(step.asking);
+    renderer.pulse(id);
+    try {
+      const found = pinnedChain(await fetchChain(id, step.source));
+      if (!isCurrent()) return;
+      chain = found;
+      redraw(id);
+      status.textContent = `${String(found.nodes.size)} on its chain · ${step.done}`;
+      say(found.nodes.size <= 1 ? `Nothing was found that uses ${name} or that it uses.` : null);
+    } catch (error) {
+      if (!isCurrent()) return;
+      renderer.pulse(null);
+      const reason = error instanceof Error ? error.message : String(error);
+      status.textContent = `${String(chain?.nodes.size ?? 0)} on its chain`;
+      say(`Could not follow the uses of ${name}: ${reason}`);
+      return;
+    }
   }
 }
 

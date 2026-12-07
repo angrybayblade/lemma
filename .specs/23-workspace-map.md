@@ -28,18 +28,23 @@ Click selects a node and lights up its own relationships; double-click opens or 
 
 A pinned node is shown with only its chain, in a line: what reaches it, step by step, on the left, and what it reaches on the right, each node captioned with where it sits. The chain is told at the pinned node's grain: repositories for a repository, services for a service, functions, files and operations for anything finer. Calls to operations, their handlers and calls between functions are followed; imports are not, as nearly every file reaches most others through them.
 
-The first chains were walked by the map from its own facts, and asked language servers for exact calls around a pinned function. That walk stopped where `lemma graph` does not: at calls made through a value (`calls_function` records only calls named directly), at routes registered by a constructor, and at the edge of the pinned symbol's repository. `lemma graph` is Lemma's answer to what connects to a symbol, and since it follows uses across a workspace both ways and through declared links ([spec 14, entry 9](14-sentry.md)), the chain of a code symbol is to be `lemma graph`'s: by name first, for an instant drawing, then exact. The map keeps only the grouping, the per-step bound and the drawing.
+The first chains were walked by the map from its own facts, and asked language servers for exact calls around a pinned function. That walk stopped where `lemma graph` does not: at calls made through a value (`calls_function` records only calls named directly), at routes registered by a constructor, and at the edge of the pinned symbol's repository. `lemma graph` is Lemma's answer to what connects to a symbol, and since it follows uses across a workspace both ways and through declared links ([spec 14, entry 9](14-sentry.md)), the chain of a function is now `lemma graph`'s:
+
+- **Three answers, each replacing the last.** The map's own chain, at once; then `lemma graph --workspace --source names`; then `--source lsp`. Both graphs run as this binary in the workspace, so they go through the daemon, which keeps the traced system between pins: the first takes as long as a check, later ones well under a second for names.
+- **An operation is pinned through its handler.** Its graph is its handler's, rooted at the operation, so what reaches it is what calls the operation and what it reaches is what its handler does.
+- **The map's names.** Graph nodes land on the map's: operations by service and name (a declared one by its address's last part), code by repository, file and qualified name. A definition the map does not hold stands as its file; one in a file the map does not hold is left out. A use found only through a method's type is left out too, as it says a body names the type rather than that it calls the method.
+- **The map keeps** the steps, the 16 most connected nodes of each, and the drawing (`lemma_map::chain_of_uses`, pure). Repositories, services, directories and files are still chained from the map's facts, as `lemma graph` starts only from a symbol.
 
 ## What landed
 
-- `crates/lemma-map`: the tree, views, search, chains, and the exact calls a language server reports around a symbol.
-- `lemma map`, with `/api/view`, `/api/search` and `/api/chain`, and requests answered on their own threads, since asking a language server can take seconds.
+- `crates/lemma-map`: the tree, views, search, chains from the map's facts, and chains from a graph of uses.
+- `lemma map`, with `/api/view`, `/api/search` and `/api/chain` (`source`: `map`, `names` or `exact`), and requests answered on their own threads, since a graph can take seconds.
 - `map-ui/`: TypeScript, PixiJS for drawing, built to the two files `lemma map` embeds (`crates/lemma-cli/assets/map/`).
 - `lemma verify --json` lists declared operations (`declared_operations`), which the map reads.
 
 ## Open questions
 
-- **The chain on `lemma graph`.** Replace the map's own chain walk with `lemma graph --workspace` (names, then exact), and decide whether a repository or service can still be pinned, by grouping its contents' graphs, or only symbols and operations.
+- **Chains of clusters on `lemma graph`.** A repository or service is still chained from the map's facts; grouping its contents' graphs would make every chain one answer.
 - **A static export.** The same views as files a CI job can publish and a change can link to, for the documentation the map was first proposed as.
 - **Live updates.** Following sentry's journal so the map changes as the code does; the case for a native client rests here and on how the page feels on real hardware.
 - **Built files in the repository.** The page's built script is committed so `cargo build` needs no JavaScript toolchain; a build step in CI would keep it out.

@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::exact::ExactCalls;
 use crate::tree::{Counts, NodeKind, RelationshipKind, Tree};
 use crate::view::ViewRelationship;
 
@@ -33,8 +32,9 @@ pub struct Chain {
     pub relationships: Vec<ViewRelationship>,
     /// For each step that kept fewer nodes than it reached, how many it left out.
     pub left_out: Vec<LeftOut>,
-    /// Whether calls between functions near the pinned node came from a
-    /// language server; otherwise all were matched by name.
+    /// Whether calls between functions came from a language server, as a
+    /// chain read from `lemma graph` asked of one can say; otherwise they
+    /// were matched by name.
     pub is_exact: bool,
 }
 
@@ -94,16 +94,6 @@ struct Walked {
 /// Each node is placed once, at its shortest step, so a cycle (a service
 /// calling one that calls it back) does not fold the chain over itself.
 pub fn chain(tree: &Tree, id: &str) -> Option<Chain> {
-    chain_reading(tree, id, None)
-}
-
-/// The chain through `id`, taking calls between functions from `exact`
-/// wherever a language server was asked about a node, and by name beyond.
-pub fn exact_chain(tree: &Tree, id: &str, exact: &ExactCalls) -> Option<Chain> {
-    chain_reading(tree, id, Some(exact))
-}
-
-fn chain_reading(tree: &Tree, id: &str, exact: Option<&ExactCalls>) -> Option<Chain> {
     let start = tree.position(id)?;
     let grain = grain_of(tree.nodes()[start].kind);
     let mut walked = Walked {
@@ -116,13 +106,10 @@ fn chain_reading(tree: &Tree, id: &str, exact: Option<&ExactCalls>) -> Option<Ch
             start,
             grain,
             direction,
-            exact,
         };
         walk.run(&mut walked);
     }
-    let mut found = finish(tree, walked);
-    found.is_exact = exact.is_some();
-    Some(found)
+    Some(finish(tree, walked))
 }
 
 fn grain_of(kind: NodeKind) -> Grain {
@@ -140,7 +127,6 @@ struct Walk<'a> {
     start: usize,
     grain: Grain,
     direction: Direction,
-    exact: Option<&'a ExactCalls>,
 }
 
 impl Walk<'_> {
@@ -194,48 +180,13 @@ impl Walk<'_> {
         frontier
             .iter()
             .flat_map(|&near| {
-                let exactly = self.exact_neighbours(near);
-                let by_tree = reading_from(self.tree, near, self.direction)
+                reading_from(self.tree, near, self.direction)
                     .into_iter()
                     .flat_map(|position| self.leaving(position))
                     .filter_map(move |&index| self.far_end(index, steps))
-                    .filter(move |(_, kind)| {
-                        exactly.is_none() || *kind != RelationshipKind::CallsFunction
-                    });
-                let by_server = exactly
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(move |id| self.exact_far_end(id, steps));
-                by_tree
-                    .chain(by_server)
                     .map(move |(far, kind)| (near, far, kind))
-                    .collect::<Vec<_>>()
             })
             .collect()
-    }
-
-    /// The functions a language server says `near` calls (or is called by,
-    /// upstream); `None` when it was not asked about `near`.
-    fn exact_neighbours(&self, near: usize) -> Option<&[String]> {
-        let exact = self.exact?;
-        let id = &self.tree.nodes()[near].id;
-        match self.direction {
-            Direction::Downstream => exact.callees_of(id),
-            Direction::Upstream => exact.callers_of(id),
-        }
-    }
-
-    /// Where an exact call to or from the node `id` leads, at the chain's
-    /// grain; `None` for a node the map does not hold, or one already on the
-    /// chain or inside the pinned node.
-    fn exact_far_end(
-        &self,
-        id: &str,
-        steps: &BTreeMap<usize, i32>,
-    ) -> Option<(usize, RelationshipKind)> {
-        let far = at_grain(self.tree, self.tree.position(id)?, self.grain);
-        let is_known = steps.contains_key(&far) || self.tree.subtree(self.start).contains(&far);
-        (!is_known).then_some((far, RelationshipKind::CallsExactly))
     }
 
     fn leaving(&self, position: usize) -> &[usize] {
@@ -330,6 +281,23 @@ fn at_grain(tree: &Tree, position: usize, grain: Grain) -> usize {
     }
 }
 
+/// The node at `position` of `tree`, on a chain at `step`.
+pub(crate) fn chain_node(tree: &Tree, position: usize, step: i32) -> ChainNode {
+    let nodes = tree.nodes();
+    let node = &nodes[position];
+    let above = tree.ancestors(position);
+    ChainNode {
+        id: node.id.clone(),
+        kind: node.kind,
+        label: node.label.clone(),
+        path: above.iter().map(|&at| nodes[at].label.clone()).collect(),
+        ancestors: above.iter().map(|&at| nodes[at].id.clone()).collect(),
+        step,
+        counts: node.counts,
+        child_count: node.children.len(),
+    }
+}
+
 fn finish(tree: &Tree, walked: Walked) -> Chain {
     let nodes = tree.nodes();
     let mut placed: Vec<(i32, usize)> = walked
@@ -340,20 +308,7 @@ fn finish(tree: &Tree, walked: Walked) -> Chain {
     placed.sort_unstable();
     let chain_nodes = placed
         .into_iter()
-        .map(|(step, position)| {
-            let node = &nodes[position];
-            let above = tree.ancestors(position);
-            ChainNode {
-                id: node.id.clone(),
-                kind: node.kind,
-                label: node.label.clone(),
-                path: above.iter().map(|&at| nodes[at].label.clone()).collect(),
-                ancestors: above.iter().map(|&at| nodes[at].id.clone()).collect(),
-                step,
-                counts: node.counts,
-                child_count: node.children.len(),
-            }
-        })
+        .map(|(step, position)| chain_node(tree, position, step))
         .collect();
     let relationships = walked
         .counted
@@ -376,7 +331,6 @@ fn finish(tree: &Tree, walked: Walked) -> Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exact::ExactCalls;
     use crate::facts::{Call, Facts, Route};
 
     fn call(function: &str, file: &str, service: &str, operation: &str) -> Call {
@@ -488,42 +442,6 @@ mod tests {
         let handler = &found.nodes[2];
         assert_eq!(handler.path, ["#gw", "api"]);
         assert_eq!(handler.ancestors, ["#gw", "#gw:api"]);
-    }
-
-    #[test]
-    fn exact_calls_stand_in_for_names_as_far_as_a_server_was_asked() {
-        let function = |name: &str| (format!("#web:app:a.ts::{name}"), "#web:app:a.ts".to_owned());
-        let id = |name: &str| format!("#web:app:a.ts::{name}");
-        let tree = Tree::build(&Facts {
-            definitions: ["start", "guessed", "exact", "beyond"]
-                .map(function)
-                .to_vec(),
-            function_calls: vec![(id("start"), id("guessed")), (id("exact"), id("beyond"))],
-            ..Facts::default()
-        });
-        let exact = ExactCalls::new(&id("start"), &[(id("start"), id("exact"))], 1);
-
-        let found = exact_chain(&tree, &id("start"), &exact).unwrap();
-
-        let kinds: Vec<RelationshipKind> = found
-            .relationships
-            .iter()
-            .map(|relationship| relationship.kind)
-            .collect();
-        assert_eq!(
-            (steps(&found), kinds),
-            (
-                vec![
-                    (0, id("start").as_str()),
-                    (1, id("exact").as_str()),
-                    (2, id("beyond").as_str())
-                ],
-                vec![
-                    RelationshipKind::CallsFunction,
-                    RelationshipKind::CallsExactly
-                ],
-            )
-        );
     }
 
     #[test]

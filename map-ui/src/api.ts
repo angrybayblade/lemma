@@ -100,11 +100,16 @@ export async function searchNodes(query: string): Promise<SearchHit[]> {
 }
 
 /**
- * Asks for the chain through the node `id`; with `exact`, the server asks
- * the language servers about calls near it, which can take seconds.
+ * Where a chain comes from: the map's own facts (instant), or `lemma graph`
+ * across the workspace, by name or from the language servers. The graph
+ * answers only for a function or an operation with a handler, and its
+ * first answer can take half a minute while the daemon reads the system.
  */
-export async function fetchChain(id: string, exact = false): Promise<ServerChain> {
-  return (await post("/api/chain", { id, exact })) as ServerChain;
+export type ChainSource = "map" | "names" | "exact";
+
+/** Asks for the chain through the node `id`, from `source`. */
+export async function fetchChain(id: string, source: ChainSource = "map"): Promise<ServerChain> {
+  return (await post("/api/chain", { id, source })) as ServerChain;
 }
 
 async function post(path: string, body: unknown): Promise<unknown> {

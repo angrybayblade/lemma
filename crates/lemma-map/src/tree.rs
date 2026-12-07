@@ -201,6 +201,23 @@ impl Tree {
         self.incoming.get(position).map_or(&[], Vec::as_slice)
     }
 
+    /// The ids of the functions handling the operation `id`, in id order;
+    /// empty for a node that is not an operation or has no handler found.
+    pub fn handlers_of(&self, id: &str) -> Vec<&str> {
+        let Some(position) = self.position(id) else {
+            return Vec::new();
+        };
+        let mut handlers: Vec<&str> = self.outgoing[position]
+            .iter()
+            .map(|&index| self.relationships[index])
+            .filter(|relationship| relationship.kind == RelationshipKind::HandledBy)
+            .map(|relationship| self.nodes[relationship.to].id.as_str())
+            .collect();
+        handlers.sort_unstable();
+        handlers.dedup();
+        handlers
+    }
+
     /// The nodes above the one at `position`, outermost first, the root left out.
     pub(crate) fn ancestors(&self, position: usize) -> Vec<usize> {
         let mut above = Vec::new();
@@ -717,6 +734,24 @@ mod tests {
             tree.nodes()[relationship.to].id,
             "#jobs:serverless:tools.py::execute_action"
         );
+    }
+
+    #[test]
+    fn an_operation_is_handled_by_the_functions_its_routes_name() {
+        let facts = Facts {
+            routes: vec![Route {
+                service: "#jobs:serverless".to_owned(),
+                operation: "execute_action".to_owned(),
+                file: "#jobs:serverless:tools.py".to_owned(),
+                function: Some("#jobs:serverless:tools.py::execute_action".to_owned()),
+            }],
+            ..Facts::default()
+        };
+        let tree = Tree::build(&facts);
+
+        let handlers = tree.handlers_of("#jobs:serverless[execute_action]");
+
+        assert_eq!(handlers, ["#jobs:serverless:tools.py::execute_action"]);
     }
 
     #[test]

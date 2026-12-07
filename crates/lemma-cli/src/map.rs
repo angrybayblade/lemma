@@ -3,8 +3,8 @@
 //! with the clusters it has open, and gets back what shows and the
 //! relationships between it.
 
-mod exact;
 mod facts;
+mod graph;
 
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow};
-use lemma_map::{DEFAULT_MATCHES, SearchIndex, Tree, chain, exact_chain, view};
+use lemma_map::{DEFAULT_MATCHES, SearchIndex, Tree, chain, chain_of_uses, view};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::check::LanguageServers;
@@ -57,19 +57,34 @@ struct SearchRequest {
 struct ChainRequest {
     /// The pinned node's id.
     id: String,
-    /// Whether to ask the language servers about calls between functions
-    /// near it, rather than match them by name.
+    /// Where the chain comes from.
     #[serde(default)]
-    exact: bool,
+    source: ChainSource,
+}
+
+/// Where a chain comes from.
+#[derive(serde::Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ChainSource {
+    /// The map's own facts: instant, and the only source for a repository,
+    /// service, directory or file.
+    #[default]
+    Map,
+    /// `lemma graph` across the workspace, uses matched by name.
+    Names,
+    /// `lemma graph` across the workspace, uses from the language servers.
+    Exact,
 }
 
 /// What the server answers from: the workspace's tree and its search index.
 struct ServedMap {
     tree: Tree,
     index: SearchIndex,
-    files: exact::FileLookup,
+    files: graph::FileLookup,
     /// The workspace's directory, where `lemma` is run to ask its servers.
     workspace: PathBuf,
+    /// The workspace's description, as `lemma graph --workspace` takes it.
+    module: PathBuf,
 }
 
 type Answer = Response<Cursor<Vec<u8>>>;
@@ -91,9 +106,11 @@ fn serve(args: &MapArgs, lsp: &LanguageServers) -> anyhow::Result<()> {
     let report = crate::verify::describe(&args.module, relations, lsp)?;
     let tree = Tree::build(&facts::facts_of(&report));
     let index = SearchIndex::new(&tree);
-    let files = exact::FileLookup::of(&tree);
+    let files = graph::FileLookup::of(&tree);
     let workspace = std::path::absolute(module_directory(&args.module))
         .context("finding the workspace's directory")?;
+    let module =
+        std::path::absolute(&args.module).context("finding the workspace's description")?;
     let address = format!("127.0.0.1:{}", args.port);
     let server = Server::http(&address)
         .map_err(|error| anyhow!(error))
@@ -107,6 +124,7 @@ fn serve(args: &MapArgs, lsp: &LanguageServers) -> anyhow::Result<()> {
         index,
         files,
         workspace,
+        module,
     });
     // Each request on its own thread: asking a language server can take
     // seconds, and a search typed meanwhile should not wait behind it.
@@ -149,25 +167,28 @@ fn chain_answer(request: &mut Request, map: &ServedMap) -> Answer {
     let Some(asked) = read_json::<ChainRequest>(request) else {
         return text_answer(400, "expected {\"id\": id}");
     };
-    let exact = if asked.exact {
-        let servers = exact::Servers {
-            workspace: &map.workspace,
-            files: &map.files,
-        };
-        match servers.exact_calls(&map.tree, &asked.id) {
-            Ok(exact) => exact,
-            Err(error) => return text_answer(502, &format!("{error:#}")),
+    let source = match asked.source {
+        ChainSource::Map => {
+            return match chain(&map.tree, &asked.id) {
+                Some(found) => json_answer(&found),
+                None => text_answer(404, "no such node"),
+            };
         }
-    } else {
-        None
+        ChainSource::Names => graph::Source::Names,
+        ChainSource::Exact => graph::Source::Exact,
     };
-    let found = match &exact {
-        Some(exact) => exact_chain(&map.tree, &asked.id, exact),
-        None => chain(&map.tree, &asked.id),
+    let servers = graph::Servers {
+        workspace: &map.workspace,
+        module: &map.module,
+        files: &map.files,
     };
-    match found {
-        Some(found) => json_answer(&found),
-        None => text_answer(404, "no such node"),
+    match servers.uses_around(&map.tree, &asked.id, source) {
+        Ok(Some(uses)) => json_answer(&chain_of_uses(&map.tree, &uses)),
+        Ok(None) => text_answer(
+            422,
+            "only a function or an operation with a handler has uses to follow",
+        ),
+        Err(error) => text_answer(502, &format!("{error:#}")),
     }
 }
 
