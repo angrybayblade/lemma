@@ -250,6 +250,63 @@ fn a_caller_anchored_at_a_method_nothing_calls_is_warned_about() {
     );
 }
 
+#[test]
+fn verify_lists_each_declared_operation_with_its_code() {
+    let workspace = system(CALLER_GO);
+    let options = CheckOptions {
+        change: None,
+        level: None,
+        cache: workspace.path().join("cache"),
+        cloning: lemma_graph::repos::Cloning::Allowed,
+        explain: false,
+        relations: Vec::new(),
+        facts_cache: None,
+        evaluation: lemma_verify::Evaluation::Full,
+        list_links: true,
+        run_checkers: false,
+        runs_base_checkers: false,
+        select: None,
+        warm: None,
+        environment: None,
+        runtime: None,
+    };
+
+    let report = lemma_graph::description::verify_description(
+        &workspace.path().join("mod.lm"),
+        &options,
+        &ReferenceEngine,
+        &mut FakeReferences,
+    )
+    .unwrap();
+
+    let declared: Vec<(&str, &str, bool)> = report
+        .declared_operations
+        .iter()
+        .map(|operation| {
+            (
+                operation.address.as_str(),
+                operation.code.as_str(),
+                operation.is_client,
+            )
+        })
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            (
+                "#caller:services.web.create_charge",
+                "client/charges.go:Charges.Create",
+                true
+            ),
+            (
+                "#provider:services.api.create_charge",
+                "charges.py:create_charge",
+                false
+            ),
+        ]
+    );
+}
+
 /// A provider documenting its operations without `operationId`s, and a
 /// caller whose links name them by method and path, `route` among them.
 fn routed_system(route: &str) -> tempfile::TempDir {
