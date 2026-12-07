@@ -19,6 +19,7 @@ lemma-lm = { path = "crates/lemma-lm" }
 lemma-logic = { path = "crates/lemma-logic" }
 lemma-store = { path = "crates/lemma-store" }
 lemma-lsp = { path = "crates/lemma-lsp" }
+lemma-map = { path = "crates/lemma-map" }
 lemma-mapped = { path = "crates/lemma-mapped" }
 lemma-model = { path = "crates/lemma-model" }
 lemma-providers = { path = "crates/lemma-providers" }

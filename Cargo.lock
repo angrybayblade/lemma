@@ -688,6 +688,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lemma-map"
+version = "0.1.0-rc3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lemma-mapped"
 version = "0.1.0-rc3"
 dependencies = [
