@@ -50,12 +50,19 @@ pub struct Use {
 
 /// The chain `graph` describes: each node at its shortest step from the
 /// root (what the root uses after it, what uses the root before it), each
-/// step's most connected nodes kept, and the uses that move one step along.
+/// step within its bound (see [`walk`]), and the uses that move one step
+/// along.
 pub fn chain_of_uses(tree: &Tree, graph: &UseGraph) -> Chain {
     let mut steps: BTreeMap<&str, i32> = BTreeMap::from([(graph.root.as_str(), 0)]);
     let mut left_out = Vec::new();
+    let outside: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .filter(|id| tree.is_outside_services(id))
+        .collect();
     for sign in [1, -1] {
-        walk(graph, sign, &mut steps, &mut left_out);
+        walk(graph, sign, &outside, &mut steps, &mut left_out);
     }
     let by_id: BTreeMap<&str, &UseNode> = graph
         .nodes
@@ -77,13 +84,22 @@ pub fn chain_of_uses(tree: &Tree, graph: &UseGraph) -> Chain {
 }
 
 /// Places the nodes reached from the root along uses (`sign` 1) or
-/// against them (-1), a step at a time, keeping each step's most connected.
+/// against them (-1), a step at a time. A step past its bound keeps the
+/// nodes fewest uses from a crossing into another repository (a node in
+/// another repository than the one before it is one), one of each
+/// repository before a second of any, then code inside a service over code
+/// outside every service (examples, scripts), then the most connected: in a
+/// fan-in, such as the many callers of a shared helper, the branches that
+/// cross into other services, and the code at their ends, are what a chain
+/// is for, and counting connections alone would keep whichever sort first.
 fn walk<'g>(
     graph: &'g UseGraph,
     sign: i32,
+    outside: &BTreeSet<&str>,
     steps: &mut BTreeMap<&'g str, i32>,
     left_out: &mut Vec<LeftOut>,
 ) {
+    let nearness = nearness_to_crossings(graph, sign);
     let mut frontier: BTreeSet<&str> = BTreeSet::from([graph.root.as_str()]);
     let mut step = 0;
     while !frontier.is_empty() {
@@ -99,23 +115,103 @@ fn walk<'g>(
                 *reached.entry(far).or_default() += 1;
             }
         }
-        let mut ranked: Vec<(&str, usize)> = reached.into_iter().collect();
-        ranked.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(right.0)));
-        if ranked.len() > NODES_PER_STEP {
+        if reached.len() <= NODES_PER_STEP {
+            frontier = reached.into_keys().collect();
+        } else {
             left_out.push(LeftOut {
                 step,
-                count: ranked.len() - NODES_PER_STEP,
+                count: reached.len() - NODES_PER_STEP,
             });
+            let ranked = ranked(reached, &nearness, outside);
+            frontier = each_repository_first(&ranked, NODES_PER_STEP);
         }
-        frontier = ranked
-            .into_iter()
-            .take(NODES_PER_STEP)
-            .map(|(id, _)| id)
-            .collect();
         for id in &frontier {
             steps.insert(id, step);
         }
     }
+}
+
+/// The first `limit` of `ranked`, taking the best of each repository before
+/// a second of any, so a crowded step does not lose a whole repository to
+/// the order ties sort in.
+fn each_repository_first<'g>(ranked: &[&'g str], limit: usize) -> BTreeSet<&'g str> {
+    let mut kept = BTreeSet::new();
+    let mut repositories = BTreeSet::new();
+    for id in ranked {
+        if kept.len() < limit && repositories.insert(repository_of(id)) {
+            kept.insert(*id);
+        }
+    }
+    for id in ranked {
+        if kept.len() >= limit {
+            break;
+        }
+        kept.insert(*id);
+    }
+    kept
+}
+
+/// The nodes `reached` counts uses from the frontier to, best first: fewest
+/// uses from a crossing, then inside a service, then the most uses, then
+/// by id so the order is the same every time.
+fn ranked<'g>(
+    reached: BTreeMap<&'g str, usize>,
+    nearness: &BTreeMap<&str, usize>,
+    outside: &BTreeSet<&str>,
+) -> Vec<&'g str> {
+    let near = |id: &str| nearness.get(id).copied().unwrap_or(usize::MAX);
+    let mut ranked: Vec<(&str, usize)> = reached.into_iter().collect();
+    ranked.sort_by(|left, right| {
+        near(left.0)
+            .cmp(&near(right.0))
+            .then(outside.contains(left.0).cmp(&outside.contains(right.0)))
+            .then(right.1.cmp(&left.1))
+            .then(left.0.cmp(right.0))
+    });
+    ranked.into_iter().map(|(id, _)| id).collect()
+}
+
+/// The repository a node's id names first, `#name`.
+fn repository_of(id: &str) -> &str {
+    id.split(':').next().unwrap_or(id)
+}
+
+/// For each node, how many uses it is from a crossing going on along uses
+/// (`sign` 1) or against them (-1): a node reached from a node in another
+/// repository is a crossing, 0; a node that reaches none is absent.
+fn nearness_to_crossings(graph: &UseGraph, sign: i32) -> BTreeMap<&str, usize> {
+    let oriented: Vec<(&str, &str)> = graph
+        .uses
+        .iter()
+        .map(|used| {
+            if sign > 0 {
+                (used.from.as_str(), used.to.as_str())
+            } else {
+                (used.to.as_str(), used.from.as_str())
+            }
+        })
+        .collect();
+    let mut nearness: BTreeMap<&str, usize> = oriented
+        .iter()
+        .filter(|(near, far)| repository_of(near) != repository_of(far))
+        .map(|(_, far)| (*far, 0))
+        .collect();
+    let mut frontier: BTreeSet<&str> = nearness.keys().copied().collect();
+    let mut distance = 0;
+    while !frontier.is_empty() {
+        distance += 1;
+        let mut next = BTreeSet::new();
+        // Searching back from crossings: a node is nearer by one than the
+        // node it goes on to.
+        for (near, far) in &oriented {
+            if frontier.contains(far) && !nearness.contains_key(near) {
+                nearness.insert(near, distance);
+                next.insert(*near);
+            }
+        }
+        frontier = next;
+    }
+    nearness
 }
 
 /// The uses between placed nodes that go one step forward, counted.
@@ -216,6 +312,46 @@ mod tests {
             steps(&found),
             [(-1, "caller"), (0, "root"), (1, "callee"), (2, "deeper")]
         );
+    }
+
+    #[test]
+    fn a_crowded_step_keeps_the_code_at_a_crossings_end() {
+        let mut pairs: Vec<(String, String)> = vec![("#api:route".to_owned(), "root".to_owned())];
+        for index in 0..NODES_PER_STEP {
+            let helper = format!("#api:helper{index:02}");
+            pairs.push((helper.clone(), "#api:route".to_owned()));
+            pairs.push((format!("#api:deeper{index:02}"), helper));
+        }
+        pairs.push(("#sdk:caller".to_owned(), "#api:route".to_owned()));
+        let borrowed: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(from, to)| (from.as_str(), to.as_str()))
+            .collect();
+
+        let found = chain_of_uses(&Tree::build(&Facts::default()), &graph(&borrowed));
+
+        let kept: Vec<&str> = steps(&found)
+            .into_iter()
+            .filter(|(step, _)| *step == -2)
+            .map(|(_, id)| id)
+            .collect();
+        assert!(kept.contains(&"#sdk:caller"), "{kept:?}");
+    }
+
+    #[test]
+    fn a_crowded_step_keeps_one_of_each_repository() {
+        let mut pairs: Vec<(String, String)> = (0..NODES_PER_STEP)
+            .map(|index| (format!("#aaa:caller{index:02}"), "root".to_owned()))
+            .collect();
+        pairs.push(("#zzz:caller".to_owned(), "root".to_owned()));
+        let borrowed: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(from, to)| (from.as_str(), to.as_str()))
+            .collect();
+
+        let found = chain_of_uses(&Tree::build(&Facts::default()), &graph(&borrowed));
+
+        assert!(found.nodes.iter().any(|node| node.id == "#zzz:caller"));
     }
 
     #[test]

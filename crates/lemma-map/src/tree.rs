@@ -201,6 +201,20 @@ impl Tree {
         self.incoming.get(position).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the node `id` sits in a repository's code outside every
+    /// service, such as its examples and scripts.
+    pub fn is_outside_services(&self, id: &str) -> bool {
+        let Some(position) = self.position(id) else {
+            return false;
+        };
+        let nodes = &self.nodes;
+        let is_outside = |at: usize| {
+            nodes[at].kind == NodeKind::Service
+                && nodes[at].id.rsplit(':').next() == Some(OUTSIDE_SERVICES)
+        };
+        is_outside(position) || self.ancestors(position).into_iter().any(is_outside)
+    }
+
     /// The ids of the functions handling the operation `id`, in id order;
     /// empty for a node that is not an operation or has no handler found.
     pub fn handlers_of(&self, id: &str) -> Vec<&str> {
@@ -734,6 +748,22 @@ mod tests {
             tree.nodes()[relationship.to].id,
             "#jobs:serverless:tools.py::execute_action"
         );
+    }
+
+    #[test]
+    fn code_outside_every_service_is_known_as_such() {
+        let facts = Facts {
+            definitions: vec![
+                definition("#web:other:scripts/a.ts::seed", "#web:other:scripts/a.ts"),
+                definition("#web:app:src/a.ts::load", "#web:app:src/a.ts"),
+            ],
+            ..Facts::default()
+        };
+
+        let tree = Tree::build(&facts);
+
+        assert!(tree.is_outside_services("#web:other:scripts/a.ts::seed"));
+        assert!(!tree.is_outside_services("#web:app:src/a.ts::load"));
     }
 
     #[test]

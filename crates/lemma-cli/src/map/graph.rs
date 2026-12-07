@@ -121,6 +121,9 @@ impl Servers<'_> {
         };
         let start = match node.kind {
             NodeKind::Function => id.to_owned(),
+            // An operation registered in several places is followed from
+            // the first of its handlers in id order; the others' own uses
+            // are a pin of their own away.
             NodeKind::Operation => match tree.handlers_of(id).first() {
                 Some(handler) => (*handler).to_owned(),
                 None => return Ok(None),
@@ -226,7 +229,7 @@ impl Servers<'_> {
             .filter_map(|used| {
                 let from = ids.get(used.from.as_str())?;
                 let to = ids.get(used.to.as_str())?;
-                let kind = use_kind(used, nodes.get(from)?, nodes.get(to)?)?;
+                let kind = use_kind(used, nodes.get(from)?, nodes.get(to)?);
                 (from != to).then(|| (from.clone(), to.clone(), kind))
             })
             .collect();
@@ -322,23 +325,20 @@ fn operation_node(operation: &str, is_held: &dyn Fn(&str) -> bool) -> UseNode {
     }
 }
 
-/// How the map draws a use `lemma graph` found; `None` for one found only
-/// through a method's type, which says the body names the type, not that
-/// it calls the method.
-fn use_kind(used: &GraphUse, from: &UseNode, to: &UseNode) -> Option<RelationshipKind> {
-    if used.source == "type" {
-        return None;
-    }
+/// How the map draws a use `lemma graph` found. One found through a
+/// method's type, such as a Go route registered with the constructor of
+/// its handler's type, is drawn as a call by name.
+fn use_kind(used: &GraphUse, from: &UseNode, to: &UseNode) -> RelationshipKind {
     if from.kind == NodeKind::Operation {
-        return Some(RelationshipKind::HandledBy);
+        return RelationshipKind::HandledBy;
     }
     if to.kind == NodeKind::Operation {
-        return Some(RelationshipKind::Calls);
+        return RelationshipKind::Calls;
     }
     if used.source == "lsp" {
-        return Some(RelationshipKind::CallsExactly);
+        return RelationshipKind::CallsExactly;
     }
-    Some(RelationshipKind::CallsFunction)
+    RelationshipKind::CallsFunction
 }
 
 /// Makes the pinned operation `id`, labelled `label`, the root of a graph
@@ -517,19 +517,26 @@ mod tests {
     }
 
     #[test]
-    fn a_use_found_only_through_a_type_is_left_out() {
+    fn a_use_through_a_type_is_drawn_as_a_call_by_name() {
         let graph = Graph {
             root: "symbol:1".to_owned(),
             nodes: vec![
                 node("symbol:1", "start", "function", "a.ts"),
                 node("symbol:2", "helper", "function", "b.ts"),
             ],
-            relationships: vec![used("symbol:1", "symbol:2", "type")],
+            relationships: vec![used("symbol:2", "symbol:1", "type")],
         };
 
         let uses = uses_named(&graph);
 
-        assert_eq!(uses, []);
+        assert_eq!(
+            uses,
+            [(
+                "#web:app:b.ts::helper".to_owned(),
+                "#web:app:a.ts::start".to_owned(),
+                RelationshipKind::CallsFunction
+            )]
+        );
     }
 
     #[test]

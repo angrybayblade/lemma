@@ -20,6 +20,9 @@ let selected: string | null = null;
 let current: View = { nodes: [], relationships: [] };
 let asked = 0;
 
+/** How long a chain may take before the page says a cold daemon is reading the workspace. */
+const SLOW_ANSWER_MS = 2000;
+
 const status = element("status");
 const details = element("details");
 const pinChip = element("pinned");
@@ -94,45 +97,52 @@ function followsUses(kind: string | undefined): boolean {
 
 /**
  * Replaces the map's chain through `id` with `lemma graph`'s across the
- * workspace: first matched by name, then from the language servers, each
- * sliding in when it arrives; unless something else was asked meanwhile
- * (`ask` no longer the latest).
+ * workspace: exact, from the language servers, or matched by name when they
+ * cannot answer; unless something else was asked meanwhile (`ask` no longer
+ * the latest). Exact comes first because it is the faster once the daemon
+ * is warm: by name reads every body in the repository on each ask.
  */
 async function followUses(id: string, ask: number): Promise<void> {
   const name = chain?.nodes.get(id)?.label ?? id;
   const isCurrent = (): boolean => ask === asked && pinned === id;
-  const steps = [
-    {
-      source: "names",
-      asking: `Following the uses of ${name} across the workspace; the first answer can take half a minute while the daemon reads it.`,
-      done: "by name across the workspace",
-    },
-    {
-      source: "exact",
-      asking: null,
-      done: "exact across the workspace",
-    },
-  ] as const;
-  for (const step of steps) {
-    status.textContent = `${String(chain?.nodes.size ?? 0)} on its chain · ${step.source === "names" ? "following uses…" : "asking language servers…"}`;
-    say(step.asking);
-    renderer.pulse(id);
+  status.textContent = `${String(chain?.nodes.size ?? 0)} on its chain · following uses…`;
+  // A warm daemon answers in seconds; the notice is for a cold one.
+  const slow = setTimeout(() => {
+    if (isCurrent()) {
+      say(
+        `Following the uses of ${name} across the workspace; the first answer can take a minute while the daemon reads it.`,
+      );
+    }
+  }, SLOW_ANSWER_MS);
+  renderer.pulse(id);
+  try {
+    await replaceWithUses(id, name, isCurrent);
+  } finally {
+    clearTimeout(slow);
+  }
+}
+
+/** Fetches `id`'s chain exactly, or by name when that fails, and draws it while `isCurrent`. */
+async function replaceWithUses(id: string, name: string, isCurrent: () => boolean): Promise<void> {
+  let reason = "";
+  for (const source of ["exact", "names"] as const) {
     try {
-      const found = pinnedChain(await fetchChain(id, step.source));
+      const found = pinnedChain(await fetchChain(id, source));
       if (!isCurrent()) return;
       chain = found;
       redraw(id);
-      status.textContent = `${String(found.nodes.size)} on its chain · ${step.done}`;
+      const how = source === "exact" ? "exact" : `by name (${reason})`;
+      status.textContent = `${String(found.nodes.size)} on its chain · ${how} across the workspace`;
       say(found.nodes.size <= 1 ? `Nothing was found that uses ${name} or that it uses.` : null);
+      return;
     } catch (error) {
       if (!isCurrent()) return;
-      renderer.pulse(null);
-      const reason = error instanceof Error ? error.message : String(error);
-      status.textContent = `${String(chain?.nodes.size ?? 0)} on its chain`;
-      say(`Could not follow the uses of ${name}: ${reason}`);
-      return;
+      reason = error instanceof Error ? error.message : String(error);
     }
   }
+  renderer.pulse(null);
+  status.textContent = `${String(chain?.nodes.size ?? 0)} on its chain`;
+  say(`Could not follow the uses of ${name}: ${reason}`);
 }
 
 /** Shows `message` over the map, or hides the notice for `null`. */
