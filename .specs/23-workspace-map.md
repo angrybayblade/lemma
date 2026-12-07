@@ -1,0 +1,45 @@
+# The workspace map
+
+**Status: experimental, 2026-12-06.** `lemma map` serves a workspace to a browser as a map people can explore: its repositories, services, operations and code as clusters to open, the relationships between whatever is open, a search over every name, and the chain through a pinned node. It is built on the facts `lemma verify` reads, and the chain on `lemma graph`.
+
+## Problem
+
+Lemma's answers are written for agents: a finding, a list of references, a tree in a terminal. A person joining a system, reviewing a change or tracing a request across repositories needs to see the system first and the code second: which repositories call which, what a service offers, how one function reaches another service's handler. Generated documentation goes stale, and an assistant's prose cannot be checked. The facts Lemma already holds can be shown directly, with every line on the map standing for relationships Lemma read.
+
+## Goal
+
+A page that starts at the repositories and opens, a level at a time, down to functions; that draws the relationships between what is shown at whatever level, counted; that finds any name as it is typed; and that shows, for any node, the chain of what reaches it and what it reaches, end to end across repositories.
+
+## Decisions
+
+- **The map is a view of facts, not a second analysis.** The tree and its relationships come from one `lemma verify` run (relations `operation`, `route`, `in_file`, `imports`, `calls_function`, `named`, the inferred and declared links, and declared operations). Nothing on the map is inferred by the map beyond grouping and counting, except calls between functions matched by name, which are drawn apart as approximate.
+- **A pure model.** `lemma-map` builds the tree and answers views, searches and chains from facts alone, with no I/O. The command, `lemma map`, reads the facts and serves the model over HTTP (`tiny_http`, on `127.0.0.1` only). The page holds no model of its own: it lays out and draws what the server answers. A native client can reuse the model unchanged.
+- **Web first.** Measured on a ten-repository workspace (209,762 nodes), a view is answered in under 60 ms, a search in about 20 ms and a chain in under 2 ms; drawing took under 50 ms in a browser without a GPU. No step was bound by the browser, so the page stays a web page, which can also be linked to and, later, exported. A native client stays possible for live updates; see [open questions](#open-questions).
+- **A column per level.** An open node's children stack in the next column, joined by a branch, instead of nesting inside its box: opening deeper takes new space rather than crowding the old. The layout is the page's own (a tree), not a general graph layout: instant and the same for the same view.
+- **Bounded clusters.** An open cluster shows its 24 most connected children and gathers the rest into one node that opens to show them all; a chain keeps the 16 most connected nodes of each step and says how many it left out. Past those numbers a picture stops being readable.
+- **Relationships combine upward.** Every relationship between two leaves is drawn between the nearest shown node at each end, counted; one inside a single shown node is left out.
+- **Declared operations are on the map.** An operation a description declares by name (a function another service invokes) sits under its service, handled by its implementation, and a declared link is a call from the client's implementation: code-only links are as visible as HTTP ones.
+
+## Interaction
+
+Click selects a node and lights up its own relationships; double-click opens or closes it; right-click opens its menu (pin, open or close, show in the tree, copy its id). `/` focuses the search. Two-finger scroll pans; pinch, ⌘-scroll or a mouse wheel zooms. The open nodes and the pinned one are kept in the page's address.
+
+## Chains
+
+A pinned node is shown with only its chain, in a line: what reaches it, step by step, on the left, and what it reaches on the right, each node captioned with where it sits. The chain is told at the pinned node's grain: repositories for a repository, services for a service, functions, files and operations for anything finer. Calls to operations, their handlers and calls between functions are followed; imports are not, as nearly every file reaches most others through them.
+
+The first chains were walked by the map from its own facts, and asked language servers for exact calls around a pinned function. That walk stopped where `lemma graph` does not: at calls made through a value (`calls_function` records only calls named directly), at routes registered by a constructor, and at the edge of the pinned symbol's repository. `lemma graph` is Lemma's answer to what connects to a symbol, and since it follows uses across a workspace both ways and through declared links ([spec 14, entry 9](14-sentry.md)), the chain of a code symbol is to be `lemma graph`'s: by name first, for an instant drawing, then exact. The map keeps only the grouping, the per-step bound and the drawing.
+
+## What landed
+
+- `crates/lemma-map`: the tree, views, search, chains, and the exact calls a language server reports around a symbol.
+- `lemma map`, with `/api/view`, `/api/search` and `/api/chain`, and requests answered on their own threads, since asking a language server can take seconds.
+- `map-ui/`: TypeScript, PixiJS for drawing, built to the two files `lemma map` embeds (`crates/lemma-cli/assets/map/`).
+- `lemma verify --json` lists declared operations (`declared_operations`), which the map reads.
+
+## Open questions
+
+- **The chain on `lemma graph`.** Replace the map's own chain walk with `lemma graph --workspace` (names, then exact), and decide whether a repository or service can still be pinned, by grouping its contents' graphs, or only symbols and operations.
+- **A static export.** The same views as files a CI job can publish and a change can link to, for the documentation the map was first proposed as.
+- **Live updates.** Following sentry's journal so the map changes as the code does; the case for a native client rests here and on how the page feels on real hardware.
+- **Built files in the repository.** The page's built script is committed so `cargo build` needs no JavaScript toolchain; a build step in CI would keep it out.

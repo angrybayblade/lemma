@@ -533,6 +533,7 @@ impl Engine {
             Command::Daemon(_)
             | Command::Mcp
             | Command::Verify(_)
+            | Command::Map(_)
             | Command::Check(_)
             | Command::Lsp(_) => {
                 bail!("this command runs in its own process, not in the daemon")

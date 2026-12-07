@@ -119,6 +119,13 @@ pub(crate) enum Command {
     /// Check that a description still matches the code: its configuration
     /// and its links, at one snapshot. Exits 4 if a finding is an error.
     Verify(VerifyArgs),
+    /// Serve a workspace as a map to open in a browser: its repositories,
+    /// services, operations and code as nested clusters, and the calls and
+    /// imports between whatever is shown. Experimental.
+    ///
+    /// Reads the workspace as `lemma verify` does, then serves until
+    /// stopped.
+    Map(MapArgs),
     /// Check the links between operations declared in composable
     /// descriptions: that each link persists, and that both sides'
     /// request and response schemas agree.
@@ -221,6 +228,16 @@ pub(crate) struct LanguageServerArgs {
     /// Default: Soufflé if it is installed, otherwise the reference engine.
     #[arg(long)]
     pub engine: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct MapArgs {
+    /// The entry module: a workspace maps every repository it composes.
+    #[arg(default_value = "mod.lm")]
+    pub module: PathBuf,
+    /// The port to serve on, on this machine only.
+    #[arg(long, default_value_t = 7700)]
+    pub port: u16,
 }
 
 #[derive(Args)]
