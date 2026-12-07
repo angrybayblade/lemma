@@ -6,7 +6,7 @@
 //! the process environment, because the daemon serves commands started from
 //! many directories and shells.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -2654,53 +2654,102 @@ struct Tracing<'a> {
     kept: Option<&'a mut crate::trace::TracedWorkspace>,
 }
 
-/// How far a graph follows callers across a workspace.
+/// How far a graph follows uses across a workspace.
 #[derive(Clone, Copy)]
 struct Across {
     direction: lemma_query::Direction,
-    /// Calls from other code to follow (`--across`).
+    /// Operations to cross (`--across`): up, calls from other code; down,
+    /// operations the code calls.
     calls: usize,
 }
 
-/// Adds to `graph` what its callers reach beyond their repository: the
-/// operations their handlers serve and the code elsewhere calling them.
+/// Adds to `graph` what it reaches beyond its repository: up, the
+/// operations its callers' handlers serve and the code elsewhere calling
+/// them; down, the operations its callees' code calls and the code serving
+/// them. Each way only as `across.direction` asks.
 fn add_system_trace(
     graph: &mut lemma_model::UseGraph,
-    tracing: Tracing<'_>,
+    mut tracing: Tracing<'_>,
     across: Across,
 ) -> anyhow::Result<()> {
-    if across.direction == lemma_query::Direction::Callees {
-        graph
-            .notes
-            .push("--workspace follows callers; it adds nothing to callees".to_owned());
-        return Ok(());
+    let ways = [
+        (lemma_query::Direction::Callees, crate::trace::Way::Up),
+        (
+            lemma_query::Direction::Callers,
+            crate::trace::Way::Down {
+                across: across.calls,
+            },
+        ),
+    ];
+    for (excluded, way) in ways {
+        if across.direction == excluded {
+            continue;
+        }
+        let reached = reached_going(graph, way);
+        let start = crate::trace::Start {
+            workspace: tracing.workspace,
+            index_root: tracing.index_root,
+            reached: &reached,
+            way,
+        };
+        let trace = match tracing.kept.as_deref_mut() {
+            Some(kept) => kept.trace(&start)?,
+            None => crate::trace::trace_once(&start)?,
+        };
+        let trace = match way {
+            crate::trace::Way::Up => {
+                let starts = reached
+                    .iter()
+                    .map(|function| function.node.clone())
+                    .collect();
+                trace.within_calls(&starts, across.calls)
+            }
+            // A descent is cut where it is made, at its last operation.
+            crate::trace::Way::Down { .. } => trace,
+        };
+        merge_trace(graph, trace);
     }
-    let reached: Vec<lemma_graph::Reached> = graph
+    Ok(())
+}
+
+/// The graph's symbols a trace starts from going `way`: the root, and those
+/// that reach it (up) or that it reaches (down) through the graph's uses.
+fn reached_going(
+    graph: &lemma_model::UseGraph,
+    way: crate::trace::Way,
+) -> Vec<lemma_graph::Reached> {
+    let mut found: BTreeSet<&str> = graph.root.iter().map(String::as_str).collect();
+    let mut pending: Vec<&str> = found.iter().copied().collect();
+    while let Some(node) = pending.pop() {
+        for relationship in &graph.relationships {
+            let next = match way {
+                crate::trace::Way::Up => (relationship.to == node).then_some(&relationship.from),
+                crate::trace::Way::Down { .. } => {
+                    (relationship.from == node).then_some(&relationship.to)
+                }
+            };
+            if let Some(next) = next.filter(|next| found.insert(next.as_str())) {
+                pending.push(next);
+            }
+        }
+    }
+    graph
         .nodes
         .iter()
-        .filter(|node| node.id.starts_with("symbol:"))
+        .filter(|node| node.id.starts_with("symbol:") && found.contains(node.id.as_str()))
         .filter_map(|node| {
             Some(lemma_graph::Reached {
                 node: node.id.clone(),
                 file: node.path.clone()?,
                 line: node.line?,
+                name: node.label.clone(),
             })
         })
-        .collect();
-    let start = crate::trace::Start {
-        workspace: tracing.workspace,
-        index_root: tracing.index_root,
-        reached: &reached,
-    };
-    let trace = match tracing.kept {
-        Some(kept) => kept.trace(&start)?,
-        None => crate::trace::trace_once(&start)?,
-    };
-    let starts = reached
-        .iter()
-        .map(|function| function.node.clone())
-        .collect();
-    let trace = trace.within_calls(&starts, across.calls);
+        .collect()
+}
+
+/// Adds a trace's nodes, relationships and notes to `graph`.
+fn merge_trace(graph: &mut lemma_model::UseGraph, trace: lemma_graph::SystemTrace) {
     for node in trace.nodes {
         if !graph.nodes.iter().any(|existing| existing.id == node.id) {
             graph.nodes.push(node);
@@ -2709,7 +2758,6 @@ fn add_system_trace(
     graph.relationships.extend(trace.relationships);
     lemma_model::dedup_uses(&mut graph.relationships);
     graph.notes.extend(trace.notes);
-    Ok(())
 }
 
 fn graph_options(args: &GraphArgs) -> lemma_query::GraphOptions {

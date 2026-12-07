@@ -1,6 +1,8 @@
-//! Following a graph's callers out of their repository, through the
-//! workspace: the operations their handlers serve and the code elsewhere
-//! calling those (`lemma_graph::trace_through_system`).
+//! Following a graph out of its repository, through the workspace: up, from
+//! its callers to the operations their handlers serve and the code
+//! elsewhere calling those (`lemma_graph::trace_through_system`); down, from
+//! what it calls to the operations their code calls and the code serving
+//! those (`lemma_graph::TracedSystem::descend`).
 //!
 //! A process that stays keeps a [`TracedWorkspace`] per workspace: its
 //! repositories watched, what traces read of them, and the system as
@@ -22,8 +24,20 @@ pub(crate) struct Start<'a> {
     pub workspace: &'a Path,
     /// The root of the index the reached functions are in.
     pub index_root: &'a Path,
-    /// The functions already known to reach the traced symbol.
+    /// The functions already known to reach the traced symbol, going up,
+    /// or to be reached from it, going down.
     pub reached: &'a [Reached],
+    /// Which way to go.
+    pub way: Way,
+}
+
+/// Which way a trace goes from the functions it starts at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// Up, to what calls them.
+    Up,
+    /// Down, to what they call, crossing at most this many operations.
+    Down { across: usize },
 }
 
 /// The trace from `start`, reading everything it needs: what a process
@@ -42,13 +56,28 @@ fn trace_reading_all<E: Engine>(
     caches: &TraceCaches<'_>,
     engine: &E,
 ) -> Result<SystemTrace, GraphError> {
-    lemma_graph::trace_through_system(
-        start.workspace,
-        start.index_root,
-        start.reached,
-        caches,
-        engine,
-    )
+    let mut system = TracedSystem::read(start.workspace, caches, engine)?;
+    trace_through(&mut system, start, caches, engine)
+}
+
+/// The trace from `start` through `system`, whichever way it goes.
+fn trace_through<E: Engine>(
+    system: &mut TracedSystem,
+    start: &Start<'_>,
+    caches: &TraceCaches<'_>,
+    engine: &E,
+) -> Result<SystemTrace, GraphError> {
+    match start.way {
+        Way::Up => system.trace(start.index_root, start.reached, caches, engine),
+        Way::Down { across } => {
+            let from = lemma_graph::DescentStart {
+                index_root: start.index_root,
+                reached: start.reached,
+                across,
+            };
+            system.descend(&from, caches, engine)
+        }
+    }
 }
 
 /// A workspace traces go through, watched: what they read of its
@@ -191,7 +220,7 @@ fn trace_keeping<E: Engine>(
         Some(system) => system,
         None => TracedSystem::read(start.workspace, caches, engine)?,
     };
-    let traced = system.trace(start.index_root, start.reached, caches, engine)?;
+    let traced = trace_through(&mut system, start, caches, engine)?;
     Ok((traced, system))
 }
 
@@ -303,11 +332,13 @@ mod tests {
             node: "symbol:handler".to_owned(),
             file: "src/server.ts".to_owned(),
             line: 3,
+            name: "handler".to_owned(),
         }];
         let start = Start {
             workspace: &manifest,
             index_root: &billing,
             reached: &reached,
+            way: Way::Up,
         };
         let mut traced = TracedWorkspace::start(&manifest, None).unwrap();
 
@@ -331,11 +362,13 @@ mod tests {
             node: "symbol:handler".to_owned(),
             file: "src/server.ts".to_owned(),
             line: 3,
+            name: "handler".to_owned(),
         }];
         let start = Start {
             workspace: &manifest,
             index_root: &billing,
             reached: &reached,
+            way: Way::Up,
         };
         let mut traced = TracedWorkspace::start(&manifest, None).unwrap();
 
@@ -361,6 +394,7 @@ mod tests {
             workspace: manifest,
             index_root: billing,
             reached,
+            way: Way::Up,
         }
     }
 
@@ -369,6 +403,7 @@ mod tests {
             node: "symbol:handler".to_owned(),
             file: "src/server.ts".to_owned(),
             line: 3,
+            name: "handler".to_owned(),
         }]
     }
 
