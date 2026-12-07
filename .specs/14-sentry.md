@@ -364,6 +364,8 @@ Checks are deterministic (see CONTRIBUTING), so a reused answer is the answer a 
 
    From the functions service's `execute_action` class, the climb now reaches the worker's generated client for it, the route that invokes that client, and the code in four other repositories calling that route; before, it reached nothing. When `--direction both`, the climb starts from the symbol and its callers only, and the descent from the symbol and its callees: the callers of a callee are not callers of the symbol.
 
+   **The functions between, in other repositories too.** A climb linked each route it reached in another repository straight to the caller its walk started from, so a route whose handler was eight calls from that caller sat beside one a call away, and a shared helper made dozens of routes look like direct callers. It now keeps the functions between the handler and the caller there, as it always did in the first repository, ending at the caller's node.
+
 **Later:**
 
 - Lookups that know the working copy.

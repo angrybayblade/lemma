@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{
     Affected, Call, Given, Handler, Link, LinkKind, MAX_DEFINITIONS, Node, Repository, Route,
-    Start, Tracing, function_node, given_indices, language,
+    Start, Tracing, given_indices, language, node_in,
 };
 use crate::functions::{Functions, Kind};
 
@@ -144,20 +144,7 @@ struct Place<'a> {
 
 impl Place<'_> {
     fn node(&self, index: usize) -> Node {
-        node_of(&self.repository.functions, self.name, self.first, index)
-    }
-}
-
-fn node_of(functions: &Functions, repository: &str, first: &str, index: usize) -> Node {
-    if repository == first {
-        return function_node(functions, index);
-    }
-    Node::Code {
-        repository: repository.to_owned(),
-        file: functions.file_text(index).to_owned(),
-        line: functions.lines(index).0,
-        name: functions.qualified_text(index).to_owned(),
-        kind: functions.kind(index).as_str().to_owned(),
+        node_in(&self.repository.functions, self.name, self.first, index)
     }
 }
 
@@ -183,8 +170,8 @@ fn walk_down(
                 .take(room)
                 .collect();
             links.extend(callees.iter().map(|callee| Link {
-                user: node_of(functions, name, first, caller),
-                used: node_of(functions, name, first, *callee),
+                user: node_in(functions, name, first, caller),
+                used: node_in(functions, name, first, *callee),
                 kind: LinkKind::Name,
             }));
             reached.extend(&callees);
@@ -322,7 +309,7 @@ fn cross(
     for &handler in &handlers {
         links.insert(Link {
             user: Node::Affected(crossing.operation.clone()),
-            used: node_of(
+            used: node_in(
                 &provider.functions,
                 &route.repository,
                 crossing.first,

@@ -473,7 +473,7 @@ fn describe(affected: &[(usize, Affected)], links: &[impact::Link]) -> Vec<Impac
                     owner: service.clone(),
                     at: operation.clone(),
                     calls: None,
-                    via: reached_by.map(node_label),
+                    via: reached_by.map(|node| node_label(caller_below(node, links))),
                     path: reached_by.map_or_else(Vec::new, |node| calls_below(node, links)),
                 }
             }
@@ -491,6 +491,26 @@ fn describe(affected: &[(usize, Affected)], links: &[impact::Link]) -> Vec<Impac
             },
         })
         .collect()
+}
+
+/// Where a route's link leads, as `via` names it: the caller one hop nearer
+/// the problem when the route is in another repository, where the trace
+/// keeps the code from the handler down to that caller; otherwise `node`.
+fn caller_below<'a>(node: &'a impact::Node, links: &'a [impact::Link]) -> &'a impact::Node {
+    let mut current = node;
+    for _ in 0..=64 {
+        if !matches!(current, impact::Node::Code { .. }) {
+            break;
+        }
+        let Some(link) = links.iter().find(|link| &link.user == current) else {
+            break;
+        };
+        current = &link.used;
+    }
+    match current {
+        impact::Node::Affected(Affected::Caller { .. }) => current,
+        _ => node,
+    }
 }
 
 /// A node as a reader names it: `file:Function`, or what was affected.
@@ -1248,6 +1268,45 @@ fn code_directories(repo: &Repo) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_operation_elsewhere_is_reached_via_the_caller_below_its_handler() {
+        let operation = Affected::Operation {
+            service: "#gateway:api".to_owned(),
+            operation: "POST /v1/execute".to_owned(),
+        };
+        let caller = Affected::Caller {
+            repository: "#gateway".to_owned(),
+            location: "api/execute.ts::handler".to_owned(),
+            operation: "POST /execute".to_owned(),
+        };
+        let serve = impact::Node::Code {
+            repository: "#gateway".to_owned(),
+            file: "api/server.ts".to_owned(),
+            line: 1,
+            name: "serve".to_owned(),
+            kind: "function".to_owned(),
+        };
+        let links = [
+            impact::Link {
+                user: impact::Node::Affected(operation.clone()),
+                used: serve.clone(),
+                kind: impact::LinkKind::Route,
+            },
+            impact::Link {
+                user: serve,
+                used: impact::Node::Affected(caller.clone()),
+                kind: impact::LinkKind::Name,
+            },
+        ];
+
+        let described = describe(&[(1, operation)], &links);
+
+        assert_eq!(
+            described[0].via.as_deref(),
+            Some(node_label(&impact::Node::Affected(caller)).as_str())
+        );
+    }
 
     #[test]
     fn rows_are_named_by_their_repositories() {

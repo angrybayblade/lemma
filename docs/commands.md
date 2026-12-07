@@ -171,7 +171,7 @@ charge  (function, src/billing/charge.ts:1)
 
 ### Across repositories
 
-Run from a workspace's directory, `lemma graph` follows uses across repositories without `--workspace`. With `--workspace`, the callers found in the symbol's repository are followed on to the routes they handle, using the workspace's `mod.lm` (see [Check links](check.md)): each route's operation becomes a node and the code in other repositories that calls it comes next. There the tree stops; `--across 2` goes on to the operations that code serves and their callers, and so on.
+Run from a workspace's directory, `lemma graph` follows uses across repositories without `--workspace`. With `--workspace`, the callers found in the symbol's repository are followed on to the routes they handle, using the workspace's `mod.lm` (see [Check links](check.md)): each route's operation becomes a node and the code in other repositories that calls it comes next. There the tree stops; `--across 2` goes on to the operations that code serves and their callers, and so on, with the functions between each operation's handler and the caller it reaches, so a route many calls away from that caller shows as far as it is.
 
 Going down is the mirror: the symbol and the callees found in its repository are followed on to the operations their code calls, each operation to the code serving it in another repository (its route's handler), and from that code to what it calls by name, three calls deep. `--across 2` crosses the operations that code calls in turn. Links a description declares are followed both ways like calls found in code: a client operation's implementation calls the operation it links to, and a declared operation is served by its implementation, which appears by its address.
 
