@@ -4,6 +4,10 @@
 //! routing. Its documents then describe `/v2/x` while its code only writes
 //! `/v1/x`. Seen across a whole document, that is an alias: `/v1/` routes
 //! are also served under `/v2/`.
+//!
+//! The same holds for a prefix the code mounts every route under and the
+//! documents leave out, often because their `servers` URL carries it: routes
+//! written as `/api/articles` serve the documented `/articles`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,7 +60,69 @@ pub fn implied_aliases(
             }
         }
     }
+    if let Some(mount) = mount_prefix(documents, routes) {
+        aliases.insert(format!("{mount}/"), "/".to_owned());
+    }
     aliases
+}
+
+/// The prefix the code mounts routes under that the documents leave out
+/// (`/api`), when most documented operations without a route of their own
+/// have one at the same path under it, and at least two do. Candidates are
+/// the static first one or two segments of the routes' paths; the one
+/// serving the most operations wins, the longer on a tie.
+fn mount_prefix(
+    documents: &[Vec<(String, String)>],
+    routes: &BTreeSet<(String, String)>,
+) -> Option<String> {
+    let unrouted: Vec<&(String, String)> = documents
+        .iter()
+        .flatten()
+        .filter(|operation| !routes.contains(*operation))
+        .collect();
+    let candidates: BTreeSet<String> = routes
+        .iter()
+        .flat_map(|(_, path)| static_heads(path))
+        .collect();
+    let mut best: Option<(usize, String)> = None;
+    for candidate in candidates {
+        let served = unrouted
+            .iter()
+            .filter(|(method, path)| {
+                routes.contains(&(method.clone(), format!("{candidate}{path}")))
+            })
+            .count();
+        if served < 2 || served * 2 <= unrouted.len() {
+            continue;
+        }
+        let is_better = best.as_ref().is_none_or(|(count, prefix)| {
+            served > *count || (served == *count && candidate.len() > prefix.len())
+        });
+        if is_better {
+            best = Some((served, candidate));
+        }
+    }
+    best.map(|(_, prefix)| prefix)
+}
+
+/// A path's first one and two segments, where they are static: `/api` and
+/// `/api/v1` for `/api/v1/users/{}`. The last segment is never a head.
+fn static_heads(path: &str) -> Vec<String> {
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    let mut heads = Vec::new();
+    let mut head = String::new();
+    for segment in segments
+        .iter()
+        .take(2.min(segments.len().saturating_sub(1)))
+    {
+        if segment.is_empty() || *segment == "{}" {
+            break;
+        }
+        head.push('/');
+        head.push_str(segment);
+        heads.push(head.clone());
+    }
+    heads
 }
 
 /// `prefix` cut to its first `depth` segments; empty if it has fewer.
@@ -158,6 +224,47 @@ mod tests {
             aliases,
             BTreeMap::from([("/v1/".to_owned(), "/v2/".to_owned())])
         );
+    }
+
+    #[test]
+    fn a_prefix_every_route_is_mounted_under_is_an_alias_to_the_root() {
+        let documents = [operations(&[
+            ("GET", "/articles"),
+            ("POST", "/articles"),
+            ("GET", "/articles/{}"),
+            ("GET", "/tags"),
+        ])];
+        let routes = operations(&[
+            ("GET", "/api/articles"),
+            ("POST", "/api/articles"),
+            ("GET", "/api/articles/{}"),
+            ("GET", "/api/tags"),
+        ])
+        .into_iter()
+        .collect();
+
+        let aliases = implied_aliases(&documents, &routes);
+
+        assert_eq!(
+            aliases,
+            BTreeMap::from([("/api/".to_owned(), "/".to_owned())])
+        );
+    }
+
+    #[test]
+    fn a_prefix_serving_few_documented_operations_is_no_alias() {
+        let documents = [operations(&[
+            ("GET", "/articles"),
+            ("GET", "/tags"),
+            ("GET", "/users"),
+            ("GET", "/profiles"),
+            ("GET", "/feed"),
+        ])];
+        let routes = operations(&[("GET", "/admin/articles"), ("GET", "/admin/tags")])
+            .into_iter()
+            .collect();
+
+        assert_eq!(implied_aliases(&documents, &routes), BTreeMap::new());
     }
 
     #[test]

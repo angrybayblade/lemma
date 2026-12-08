@@ -7,7 +7,7 @@
 //! its handler, the function around it. A public module's top-level
 //! definitions are exports too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use lemma_model::{Export, ExportKind, ExportLink, FoundBy};
@@ -322,7 +322,7 @@ type Routes = (Vec<(String, String, Route)>, BTreeMap<String, String>);
 fn routes(service: &Service, root: &Path, extractor: &mut Extractor) -> Result<Routes, GraphError> {
     let files = lemma_http::read_files(root, None, &service.index.include, &CODE_EXTENSIONS)
         .map_err(|source| GraphError::Source { source })?;
-    let mut found = Vec::new();
+    let mut read = Vec::new();
     let mut texts = BTreeMap::new();
     for file in files
         .iter()
@@ -337,29 +337,49 @@ fn routes(service: &Service, root: &Path, extractor: &mut Extractor) -> Result<R
         .map_err(|source| GraphError::Schema {
             message: format!("could not read routes in {}: {source}", file.path),
         })?;
-        let declared_here: Vec<_> = facts
-            .method_paths
-            .iter()
-            .filter(|item| item.method != "*")
-            .collect();
+        let declares_routes = facts.method_paths.iter().any(|item| item.method != "*");
         // Kept for finding handlers: files that declare routes, and files
         // that write paths a helper may register.
-        if !declared_here.is_empty()
-            || file.contents.contains("'/")
-            || file.contents.contains("\"/")
-        {
+        if declares_routes || file.contents.contains("'/") || file.contents.contains("\"/") {
             texts.insert(file.path.clone(), file.contents.clone());
         }
-        for declared in declared_here {
+        read.push((file.path.clone(), facts));
+    }
+    // Routes as `lemma check` reads them, each under the prefix another
+    // file mounts its router at, so both place an operation alike.
+    let known: BTreeSet<String> = files.iter().map(|file| file.path.clone()).collect();
+    let imports = import_aliases(root)?;
+    let route_files: Vec<(&str, &lemma_http::CodeFacts)> = read
+        .iter()
+        .map(|(path, facts)| (path.as_str(), facts))
+        .collect();
+    let found = lemma_verify::mounted_routes(&route_files, &known, &imports)
+        .into_iter()
+        .map(|(file, declared)| {
             let route = Route {
-                file: file.path.clone(),
+                file,
                 line: declared.location.line,
                 template: declared.template.clone(),
             };
-            found.push((declared.method.clone(), declared.path.clone(), route));
-        }
-    }
+            (declared.method, declared.path, route)
+        })
+        .collect();
     Ok((found, texts))
+}
+
+/// Path aliases from every `tsconfig*.json` in the repository, as `lemma
+/// check` resolves imports with them.
+fn import_aliases(root: &Path) -> Result<lemma_http::PathAliases, GraphError> {
+    let is_tsconfig = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let is_json = Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+        name.starts_with("tsconfig") && is_json
+    };
+    let files = lemma_http::read_files_where(root, None, &is_tsconfig)
+        .map_err(|source| GraphError::Source { source })?;
+    Ok(lemma_http::PathAliases::from_files(&files))
 }
 
 /// What was found for a documented operation: its handler's file and

@@ -1649,11 +1649,7 @@ fn add_routed_operation(repo: &mut Repo, service: &str, route: &str) -> Result<(
             let Some(text) = checkout.read(&document_file)? else {
                 continue;
             };
-            let document: serde_json::Value =
-                serde_json::from_str(&text).map_err(|source| GraphError::ResolverOutput {
-                    command: format!("reading {document_file}"),
-                    source,
-                })?;
+            let document = crate::adapters::parse_document(&document_file, &text)?;
             let found = crate::openapi::operation_at(&document_file, &document, method, path);
             if let Some(operation) = found {
                 declared
@@ -1837,11 +1833,7 @@ fn documented_operations(
     if let Some(found) = warm.and_then(|warm| warm.documented(&key)) {
         return Ok(found);
     }
-    let document: serde_json::Value =
-        serde_json::from_str(text).map_err(|source| GraphError::ResolverOutput {
-            command: format!("reading {document_file}"),
-            source,
-        })?;
+    let document = crate::adapters::parse_document(document_file, text)?;
     let operations = Arc::new(crate::openapi::operations(document_file, &document));
     if let Some(warm) = warm {
         warm.keep_documented(key, Arc::clone(&operations));
