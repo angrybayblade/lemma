@@ -28,6 +28,8 @@ const details = element("details");
 const pinChip = element("pinned");
 const pinLabel = element("pinned-label");
 const notice = element("notice");
+const noticeSpinner = element("notice-spinner");
+const noticeText = element("notice-text");
 const menu = new ContextMenu();
 const search = new SearchBox(element("search") as HTMLInputElement, element("hits"), (hit) => {
   void pin(hit.id);
@@ -109,7 +111,7 @@ async function followUses(id: string, ask: number): Promise<void> {
   // A warm daemon answers in seconds; the notice is for a cold one.
   const slow = setTimeout(() => {
     if (isCurrent()) {
-      say(
+      sayWhileWaiting(
         `Following the uses of ${name} across the workspace; the first answer can take a minute while the daemon reads it.`,
       );
     }
@@ -145,10 +147,17 @@ async function replaceWithUses(id: string, name: string, isCurrent: () => boolea
   say(`Could not follow the uses of ${name}: ${reason}`);
 }
 
-/** Shows `message` over the map, or hides the notice for `null`. */
+/** Shows `message` under the bar, or hides the notice for `null`. */
 function say(message: string | null): void {
   notice.hidden = message === null;
-  notice.textContent = message ?? "";
+  noticeSpinner.hidden = true;
+  noticeText.textContent = message ?? "";
+}
+
+/** Shows `message` under the bar beside a spinner, for an answer still coming. */
+function sayWhileWaiting(message: string): void {
+  say(message);
+  noticeSpinner.hidden = false;
 }
 
 /** Goes back to the tree, opening what holds `id` so it shows, and framing it. */

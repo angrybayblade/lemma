@@ -39,21 +39,51 @@
         border-radius: 10px;
       }
       header {
+        z-index: 2;
         white-space: nowrap;
       }
+      /* Under the bar, so it reads as the bar's own news about what it asked. */
       .notice {
         position: fixed;
-        left: 50%;
-        bottom: 44px;
+        top: 64px;
+        left: 12px;
+        z-index: 1;
+        display: flex;
+        gap: 10px;
+        align-items: center;
         max-width: 620px;
-        padding: 9px 14px;
-        transform: translateX(-50%);
+        padding: 8px 12px;
         color: #c9ced6;
         line-height: 1.5;
-        text-align: center;
         background: rgb(23 26 33 / 94%);
         border: 1px solid #2f3440;
         border-radius: 10px;
+        box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+      }
+      .notice[hidden] {
+        display: none;
+      }
+      .spinner {
+        flex: none;
+        width: 14px;
+        height: 14px;
+        border: 2px solid #3a404c;
+        border-top-color: #5fe0cf;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+      }
+      .spinner[hidden] {
+        display: none;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .spinner {
+          animation-duration: 2.4s;
+        }
       }
       footer.hint {
         position: fixed;
@@ -267,7 +297,10 @@
       / find · click: connections · double-click: open · right-click: menu · scroll: pan · pinch or
       ⌘-scroll: zoom · F: fit · Esc: back
     </footer>
-    <div id="notice" class="notice" hidden></div>
+    <div id="notice" class="notice" role="status" hidden>
+      <span id="notice-spinner" class="spinner" hidden></span>
+      <span id="notice-text"></span>
+    </div>
     <aside id="details" hidden></aside>
     <script type="module" src="/src/main.ts"></script>
   </body>
