@@ -54,7 +54,6 @@ const OPEN_FILL = 0x181c23;
 const OPEN_STROKE = 0x4a5260;
 const SELECTED_STROKE = 0xe8ebf0;
 const FONT_FAMILY = "ui-sans-serif, system-ui, -apple-system, sans-serif";
-const DOUBLE_CLICK_MS = 320;
 const DRAG_THRESHOLD = 4;
 const CAMERA_MS = 360;
 const MOVE_MS = 280;
@@ -135,7 +134,12 @@ export class MapRenderer {
   private drawnRoutes: Graphics[] = [];
   private readonly fading = new Map<Container, number>();
   private hasFitted = false;
-  private lastTap: { id: string; at: number } | null = null;
+  /**
+   * The node clicked last, and whether the click before was on it too: the
+   * browser's double-click, which follows the system's double-click speed,
+   * opens it then.
+   */
+  private lastTap: { id: string; isRepeat: boolean; onDouble: () => void } | null = null;
   private dragged = false;
   private cameraStep: (() => void) | null = null;
   private sharpenTimer: number | undefined;
@@ -173,6 +177,7 @@ export class MapRenderer {
       this.stepFades();
     });
     this.listenForDragging();
+    this.listenForDoubleClicks();
     this.listenForWheel();
   }
 
@@ -380,6 +385,7 @@ export class MapRenderer {
       name.on("pointertap", (event) => {
         event.stopPropagation();
         if (event.button !== 0 || this.dragged) return;
+        this.lastTap = null;
         this.events.close(part.id);
       });
       drawn.push(name);
@@ -389,8 +395,8 @@ export class MapRenderer {
   }
 
   /**
-   * Hovering shows `hover`; a click selects `node`, and a second click on
-   * it soon after runs `onDouble`.
+   * Hovering shows `hover`; a click selects `node`, and a double-click on
+   * it runs `onDouble`.
    */
   private interactive(
     target: Graphics,
@@ -414,13 +420,7 @@ export class MapRenderer {
       event.stopPropagation();
       if (event.button !== 0) return;
       if (this.dragged) return;
-      const now = performance.now();
-      const isDouble = this.lastTap?.id === node.id && now - this.lastTap.at < DOUBLE_CLICK_MS;
-      this.lastTap = isDouble ? null : { id: node.id, at: now };
-      if (isDouble) {
-        onDouble();
-        return;
-      }
+      this.lastTap = { id: node.id, isRepeat: this.lastTap?.id === node.id, onDouble };
       this.events.select(node.id);
     });
   }
@@ -621,7 +621,24 @@ export class MapRenderer {
     stage.on("pointerup", stop);
     stage.on("pointerupoutside", stop);
     stage.on("pointertap", (event) => {
-      if (event.button === 0 && !this.dragged) this.events.select(null);
+      if (event.button !== 0 || this.dragged) return;
+      this.lastTap = null;
+      this.events.select(null);
+    });
+  }
+
+  /**
+   * Opens a node on the browser's double-click, when both clicks were on it.
+   * Its clicks have already been taken by then, so the node is the last one
+   * clicked; timing clicks here instead missed double-clicks slower than
+   * that timer, or delayed by the work the first click started.
+   */
+  private listenForDoubleClicks(): void {
+    this.app.canvas.addEventListener("dblclick", () => {
+      const tap = this.lastTap;
+      if (tap === null || !tap.isRepeat || this.dragged) return;
+      this.lastTap = null;
+      tap.onDouble();
     });
   }
 
