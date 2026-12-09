@@ -332,6 +332,9 @@ fn use_kind(used: &GraphUse, from: &UseNode, to: &UseNode) -> RelationshipKind {
     if from.kind == NodeKind::Operation {
         return RelationshipKind::HandledBy;
     }
+    if to.kind == NodeKind::Operation && used.source == "declared" {
+        return RelationshipKind::Links;
+    }
     if to.kind == NodeKind::Operation {
         return RelationshipKind::Calls;
     }

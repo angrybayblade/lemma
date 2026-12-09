@@ -16,11 +16,14 @@ export type NodeKind =
 
 /** How the contents of two shown nodes are related. */
 /**
+ * `calls` is a request inference matched to an operation by method and path,
+ * which a request to another host can match by mistake; `links` is a call a
+ * description's link declares.
  * `calls_function` is matched by name: approximate, as two functions can share a name.
  * `calls_exactly` is what a language server reported, only in pinned chains.
  */
 export type RelationshipKind =
-  "imports" | "calls" | "handled_by" | "calls_function" | "calls_exactly";
+  "imports" | "calls" | "links" | "handled_by" | "calls_function" | "calls_exactly";
 
 /** How many operations, files and functions a node holds. */
 export interface Counts {

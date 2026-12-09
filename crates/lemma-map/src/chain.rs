@@ -339,6 +339,7 @@ mod tests {
             function: Some(function.to_owned()),
             service: service.to_owned(),
             operation: operation.to_owned(),
+            is_declared: false,
         }
     }
 

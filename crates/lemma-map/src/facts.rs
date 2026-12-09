@@ -61,4 +61,7 @@ pub struct Call {
     pub service: String,
     /// The operation, `METHOD /path`.
     pub operation: String,
+    /// Whether a description's link declares it, rather than inference
+    /// finding it.
+    pub is_declared: bool,
 }

@@ -188,6 +188,7 @@ impl Declared {
                 function: Some(function.clone()),
                 service,
                 operation,
+                is_declared: true,
             });
         }
         declared
@@ -226,6 +227,7 @@ fn call(link: &InferredLink, files: &FileIndex) -> Option<Call> {
         file,
         service: without_part(service),
         operation: link.operation.clone(),
+        is_declared: false,
     })
 }
 
@@ -445,6 +447,7 @@ mod tests {
                 function: Some("#api:worker:client/execute.go::ExecuteAction.Invoke".to_owned()),
                 service: "#jobs:serverless".to_owned(),
                 operation: "execute_action".to_owned(),
+                is_declared: true,
             }]
         );
     }

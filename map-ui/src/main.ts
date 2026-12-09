@@ -282,6 +282,7 @@ function describe(view: View, node: ViewNode, connected: number): void {
 function words(name: string): string {
   if (name === "calls_function") return "calls (by name)";
   if (name === "calls_exactly") return "calls (exact)";
+  if (name === "links") return "calls (declared)";
   return name.replace("_", " ");
 }
 

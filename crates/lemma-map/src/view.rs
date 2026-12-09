@@ -246,6 +246,7 @@ mod tests {
             function: None,
             service: "#api:billing".to_owned(),
             operation: operation.to_owned(),
+            is_declared: false,
         }
     }
 

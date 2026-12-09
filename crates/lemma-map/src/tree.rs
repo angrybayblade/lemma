@@ -58,8 +58,11 @@ impl NodeKind {
 pub enum RelationshipKind {
     /// A file imports another.
     Imports,
-    /// Code calls an operation.
+    /// Code calls an operation, as inference matched the request's
+    /// method and path: a request to another host can match by mistake.
     Calls,
+    /// Code calls an operation, as a description's link declares it.
+    Links,
     /// An operation is handled by code in a file.
     HandledBy,
     /// Code calls a function, matched by name: approximate.
@@ -414,7 +417,12 @@ impl Builder {
         let Some(operation) = self.add_operation(&call.service, &call.operation) else {
             return;
         };
-        self.relate(caller, &operation, RelationshipKind::Calls);
+        let kind = if call.is_declared {
+            RelationshipKind::Links
+        } else {
+            RelationshipKind::Calls
+        };
+        self.relate(caller, &operation, kind);
     }
 
     /// Relates `calling` to `called` when both are already in the tree:
@@ -796,15 +804,20 @@ mod tests {
         assert_eq!(labels_under(&tree, "#web"), ["outside services"]);
     }
 
+    fn pay_call(is_declared: bool) -> Call {
+        Call {
+            file: "#web:app:pay.ts".to_owned(),
+            function: Some("#web:app:pay.ts::pay".to_owned()),
+            service: "#api:billing".to_owned(),
+            operation: "POST /charges".to_owned(),
+            is_declared,
+        }
+    }
+
     #[test]
     fn a_call_relates_its_function_to_the_operation() {
         let facts = Facts {
-            calls: vec![Call {
-                file: "#web:app:pay.ts".to_owned(),
-                function: Some("#web:app:pay.ts::pay".to_owned()),
-                service: "#api:billing".to_owned(),
-                operation: "POST /charges".to_owned(),
-            }],
+            calls: vec![pay_call(false)],
             ..Facts::default()
         };
 
@@ -819,5 +832,22 @@ mod tests {
             "#api:billing[POST /charges]"
         );
         assert_eq!(relationship.kind, RelationshipKind::Calls);
+    }
+
+    #[test]
+    fn a_declared_call_is_a_link() {
+        let facts = Facts {
+            calls: vec![pay_call(true)],
+            ..Facts::default()
+        };
+
+        let tree = Tree::build(&facts);
+
+        let kinds: Vec<RelationshipKind> = tree
+            .relationships()
+            .iter()
+            .map(|relationship| relationship.kind)
+            .collect();
+        assert_eq!(kinds, [RelationshipKind::Links]);
     }
 }

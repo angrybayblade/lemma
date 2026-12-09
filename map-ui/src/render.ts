@@ -80,6 +80,7 @@ const KIND_COLORS: Record<NodeKind, number> = {
 
 const RELATIONSHIP_COLORS: Record<RelationshipKind, number> = {
   calls: 0xe9a65c,
+  links: 0xf2d06b,
   imports: 0x7096d4,
   handled_by: 0x7cc68d,
   calls_function: 0x5b8796,
