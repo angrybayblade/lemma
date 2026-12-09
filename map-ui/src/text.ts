@@ -6,6 +6,8 @@ import type { Counts, ViewNode } from "./api";
 export const LABEL_FONT = "600 13px ui-sans-serif, system-ui, -apple-system, sans-serif";
 /** The font of the line of counts under a label. */
 export const SUBTITLE_FONT = "11px ui-sans-serif, system-ui, -apple-system, sans-serif";
+/** The font of the eyebrow naming the open clusters a node sits in. */
+export const EYEBROW_FONT = "500 10px ui-sans-serif, system-ui, -apple-system, sans-serif";
 
 const measuring = new OffscreenCanvas(1, 1).getContext("2d");
 
@@ -13,6 +15,13 @@ const measuring = new OffscreenCanvas(1, 1).getContext("2d");
 export function measureLabel(text: string, isLabel: boolean): number {
   if (measuring === null) return text.length * 7;
   measuring.font = isLabel ? LABEL_FONT : SUBTITLE_FONT;
+  return measuring.measureText(text).width;
+}
+
+/** How wide `text` is in the eyebrow font. */
+export function measureEyebrow(text: string): number {
+  if (measuring === null) return text.length * 6;
+  measuring.font = EYEBROW_FONT;
   return measuring.measureText(text).width;
 }
 

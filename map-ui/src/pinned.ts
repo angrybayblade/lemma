@@ -71,7 +71,7 @@ export function placeChain(pinned: PinnedChain): Scene {
     const height = entries.length * (NODE_HEIGHT + ROW_GAP) - ROW_GAP;
     let y = -height / 2;
     for (const { node, caption, width } of entries) {
-      nodes.push({ node, caption, x, y, width, height: NODE_HEIGHT, depth: 0 });
+      nodes.push({ node, caption, x, y, width, height: NODE_HEIGHT, depth: 0, eyebrow: [] });
       y += NODE_HEIGHT + ROW_GAP;
     }
     x += Math.max(0, ...entries.map((entry) => entry.width)) + COLUMN_GAP;

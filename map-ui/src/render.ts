@@ -1,6 +1,6 @@
-// Drawing a scene with WebGL: tree branches joining each open node to its
-// children, relationships over them, boxes on top, on a faint dot grid
-// that moves with the map.
+// Drawing a scene with WebGL: relationships under boxes, on a faint dot
+// grid that moves with the map. A box whose clusters are open names them
+// in an eyebrow above its box; clicking a part closes that cluster.
 //
 // Click selects a node and lights up its relationships; double-click opens
 // it and frames it. Two-finger scroll pans; pinch, ⌘-scroll or a mouse
@@ -18,9 +18,12 @@ import {
 
 import type { NodeKind, RelationshipKind, ViewNode } from "./api";
 import {
+  EYEBROW_HEIGHT,
+  EYEBROW_LEFT,
+  EYEBROW_SEPARATOR,
   MARK_WIDTH,
-  NODE_HEIGHT,
   TEXT_LEFT,
+  type EyebrowPart,
   type PlacedNode,
   type Point,
   type Scene,
@@ -49,7 +52,6 @@ const BOX_STROKE_OPENABLE = 0x39404b;
 const HOVER_STROKE = 0x5a6372;
 const OPEN_FILL = 0x181c23;
 const OPEN_STROKE = 0x4a5260;
-const BRANCH_COLOR = 0x434a57;
 const SELECTED_STROKE = 0xe8ebf0;
 const FONT_FAMILY = "ui-sans-serif, system-ui, -apple-system, sans-serif";
 const DOUBLE_CLICK_MS = 320;
@@ -95,12 +97,20 @@ const LABEL_STYLE: TextStyleOptions = {
 };
 const MARK_STYLE: TextStyleOptions = { fontFamily: FONT_FAMILY, fontSize: 15, fill: 0x6f7889 };
 const SUBTITLE_STYLE: TextStyleOptions = { fontFamily: FONT_FAMILY, fontSize: 11, fill: 0x737c8d };
+const EYEBROW_COLOR = 0x6f7889;
+const EYEBROW_HOVER = 0xc9ced6;
+const EYEBROW_STYLE: TextStyleOptions = {
+  fontFamily: FONT_FAMILY,
+  fontSize: 10,
+  fontWeight: "500",
+  fill: EYEBROW_COLOR,
+};
+/** Where an eyebrow's text starts, above its box's top. */
+const EYEBROW_TOP = -EYEBROW_HEIGHT;
 
 interface Drawn {
   placed: PlacedNode;
   container: Container;
-  /** The branch from its parent, when it has one. */
-  branch: Graphics | null;
   selection: Graphics;
   texts: Text[];
   subtitle: Text;
@@ -116,11 +126,12 @@ interface Camera {
 export class MapRenderer {
   private readonly app = new Application();
   private readonly world = new Container();
-  private readonly branches = new Container();
   private readonly routes = new Container();
   private readonly boxes = new Container();
   private grid: TilingSprite | null = null;
   private drawn = new Map<string, Drawn>();
+  /** Every node of the view and its parent, open clusters included. */
+  private parents = new Map<string, string | null>();
   private drawnRoutes: Graphics[] = [];
   private readonly fading = new Map<Container, number>();
   private hasFitted = false;
@@ -151,7 +162,7 @@ export class MapRenderer {
     });
     this.grid = dotGrid(this.app.screen.width, this.app.screen.height);
     this.app.stage.addChild(this.grid);
-    this.world.addChild(this.branches, this.routes, this.boxes);
+    this.world.addChild(this.routes, this.boxes);
     this.app.stage.addChild(this.world);
     this.app.renderer.on("resize", (width: number, height: number) => {
       if (this.grid === null) return;
@@ -174,17 +185,12 @@ export class MapRenderer {
     const previous = this.drawn;
     const anchorScreen = this.screenCenterOf(anchor, previous);
     this.clear();
+    this.parents = new Map(scene.view.nodes.map((node) => [node.id, node.parent]));
     this.restingAlpha = scene.isChain ? RESTING_CHAIN_ALPHA : RESTING_ROUTE_ALPHA;
     for (const placed of scene.nodes) {
       const drawn = this.nodeOf(placed);
       this.drawn.set(placed.node.id, drawn);
       this.boxes.addChild(drawn.container);
-    }
-    for (const drawn of this.drawn.values()) {
-      const parent = this.drawn.get(drawn.placed.node.parent ?? "");
-      if (parent === undefined) continue;
-      drawn.branch = drawBranch(parent.placed, drawn.placed);
-      this.branches.addChild(drawn.branch);
     }
     for (const curve of routeRelationships(scene.nodes, scene.view.relationships)) {
       if (scene.relationships !== null && !scene.relationships.has(curve.position)) continue;
@@ -201,12 +207,11 @@ export class MapRenderer {
 
   /** Lights up `path` and dims the rest; `null` shows everything evenly. */
   highlight(path: Path | null, selected: string | null): void {
-    const lit = path === null ? null : withClustersAround(path.nodes, this.drawn);
+    const lit = path === null ? null : withClustersAround(path.nodes, this.parents);
     for (const [id, drawn] of this.drawn) {
       const isLit = lit === null || lit.has(id);
       this.fadeTo(drawn.container, isLit ? 1 : 0.2);
       this.fadeTo(drawn.selection, id === selected ? 1 : 0);
-      if (drawn.branch !== null) this.fadeTo(drawn.branch, isLit ? 1 : 0.25);
     }
     this.drawnRoutes.forEach((graphics, position) => {
       const isLit = path?.relationships.has(position) ?? false;
@@ -221,16 +226,17 @@ export class MapRenderer {
       .map((drawn) => drawn.placed);
     if (boxes.length === 0) return;
     const left = Math.min(...boxes.map((box) => box.x));
-    const top = Math.min(...boxes.map((box) => box.y));
+    const top = Math.min(
+      ...boxes.map((box) => box.y - (box.eyebrow.length > 0 ? EYEBROW_HEIGHT : 0)),
+    );
     const right = Math.max(...boxes.map((box) => box.x + box.width));
     const bottom = Math.max(...boxes.map((box) => box.y + box.height));
     this.frameBox(left, top, right - left, bottom - top, 1.3);
   }
 
   private isUnder(node: ViewNode, ancestor: string): boolean {
-    for (let parent = node.parent; parent !== null;) {
+    for (let parent = node.parent; parent !== null; parent = this.parents.get(parent) ?? null) {
       if (parent === ancestor) return true;
-      parent = this.drawn.get(parent)?.placed.node.parent ?? null;
     }
     return false;
   }
@@ -307,7 +313,7 @@ export class MapRenderer {
 
   private clear(): void {
     this.fading.clear();
-    for (const layer of [this.branches, this.routes, this.boxes]) {
+    for (const layer of [this.routes, this.boxes]) {
       for (const child of layer.removeChildren()) child.destroy({ children: true });
     }
     this.drawn = new Map();
@@ -320,30 +326,66 @@ export class MapRenderer {
    * mark says.
    */
   private nodeOf(placed: PlacedNode): Drawn {
-    const { node, width } = placed;
+    const { node, width, height } = placed;
     const canOpen = node.child_count > 0;
     const container = new Container();
     container.position.set(placed.x, placed.y);
     const stroke = node.is_open ? OPEN_STROKE : canOpen ? BOX_STROKE_OPENABLE : BOX_STROKE;
     const box = new Graphics()
-      .roundRect(0, 0, width, NODE_HEIGHT, 10)
+      .roundRect(0, 0, width, height, 10)
       .fill({ color: node.is_open ? OPEN_FILL : BOX_FILL })
       .stroke({ width: 1, color: stroke });
-    const hover = outline(width, NODE_HEIGHT, 10, HOVER_STROKE, 1);
+    const hover = outline(width, height, 10, HOVER_STROKE, 1);
     this.interactive(box, hover, node, () => {
       if (node.is_open) this.events.close(node.id);
       else if (canOpen) this.events.open(node.id);
     });
-    const selection = outline(width, NODE_HEIGHT, 10, SELECTED_STROKE, 1.5);
+    const selection = outline(width, height, 10, SELECTED_STROKE, 1.5);
     const label = text(node.label, LABEL_STYLE, TEXT_LEFT, 7);
     const subtitle = text(placed.caption, SUBTITLE_STYLE, TEXT_LEFT, 26);
     container.addChild(box, kindDot(node.kind, 16, 16), label, subtitle);
+    // `addChild` with nothing to add throws in Pixi, which reads its first argument.
+    for (const part of this.eyebrowOf(placed.eyebrow)) container.addChild(part);
     if (canOpen) {
       const mark = text(node.is_open ? "−" : "+", MARK_STYLE, width - MARK_WIDTH + 2, 13);
       container.addChild(mark);
     }
     container.addChild(hover, selection);
-    return { placed, container, branch: null, selection, texts: [label, subtitle], subtitle };
+    return { placed, container, selection, texts: [label, subtitle], subtitle };
+  }
+
+  /**
+   * The eyebrow naming the open clusters a box sits in, outermost first:
+   * each part closes its cluster when clicked, and brightens under the
+   * pointer to say so.
+   */
+  private eyebrowOf(parts: readonly EyebrowPart[]): Text[] {
+    const drawn: Text[] = [];
+    let x = EYEBROW_LEFT;
+    parts.forEach((part, index) => {
+      if (index > 0) {
+        const separator = text(EYEBROW_SEPARATOR, EYEBROW_STYLE, x, EYEBROW_TOP);
+        drawn.push(separator);
+        x += separator.width;
+      }
+      const name = text(part.label, EYEBROW_STYLE, x, EYEBROW_TOP);
+      name.eventMode = "static";
+      name.cursor = "pointer";
+      name.on("pointerover", () => {
+        name.style.fill = EYEBROW_HOVER;
+      });
+      name.on("pointerout", () => {
+        name.style.fill = EYEBROW_COLOR;
+      });
+      name.on("pointertap", (event) => {
+        event.stopPropagation();
+        if (event.button !== 0 || this.dragged) return;
+        this.events.close(part.id);
+      });
+      drawn.push(name);
+      x += name.width;
+    });
+    return drawn;
   }
 
   /**
@@ -406,7 +448,7 @@ export class MapRenderer {
   private screenCenterOf(id: string | null, drawn: ReadonlyMap<string, Drawn>): Point | null {
     const placed = id === null ? undefined : drawn.get(id)?.placed;
     if (placed === undefined) return null;
-    return this.world.toGlobal({ x: placed.x + placed.width / 2, y: placed.y + NODE_HEIGHT / 2 });
+    return this.world.toGlobal({ x: placed.x + placed.width / 2, y: placed.y + placed.height / 2 });
   }
 
   /** Moves the map so `anchor` is back at `screen`; fits the first map. */
@@ -438,7 +480,7 @@ export class MapRenderer {
     const moves: { container: Container; from: Point; to: Point }[] = [];
     for (const { placed, container } of this.drawn.values()) {
       const before = previous.get(placed.node.id);
-      const origin = before ?? previous.get(placed.node.parent ?? "");
+      const origin = before ?? this.nearestDrawnAround(placed.node.id, previous);
       if (before === undefined) {
         container.alpha = 0;
         this.fadeTo(container, 1);
@@ -462,6 +504,19 @@ export class MapRenderer {
       this.fadeTo(this.routes, 1);
     };
     this.app.ticker.add(step);
+  }
+
+  /** The nearest cluster around `id` that `previous` drew as a box: where a new node grows from. */
+  private nearestDrawnAround(id: string, previous: ReadonlyMap<string, Drawn>): Drawn | undefined {
+    for (
+      let parent = this.parents.get(id) ?? null;
+      parent !== null;
+      parent = this.parents.get(parent) ?? null
+    ) {
+      const drawn = previous.get(parent);
+      if (drawn !== undefined) return drawn;
+    }
+    return undefined;
   }
 
   private setCamera(camera: Camera): void {
@@ -606,17 +661,17 @@ function isMouseWheel(event: WheelEvent): boolean {
   return event.deltaX === 0 && Number.isInteger(event.deltaY) && Math.abs(event.deltaY) >= 50;
 }
 
-/** Each lit node, and every open cluster around one, so a lit node is never inside a dim box. */
+/** Each lit node, and every open cluster around one, which its eyebrow names. */
 function withClustersAround(
   nodes: ReadonlySet<string>,
-  drawn: ReadonlyMap<string, Drawn>,
+  parents: ReadonlyMap<string, string | null>,
 ): Set<string> {
   const lit = new Set(nodes);
   for (const id of nodes) {
-    let parent = drawn.get(id)?.placed.node.parent ?? null;
+    let parent = parents.get(id) ?? null;
     while (parent !== null && !lit.has(parent)) {
       lit.add(parent);
-      parent = drawn.get(parent)?.placed.node.parent ?? null;
+      parent = parents.get(parent) ?? null;
     }
   }
   return lit;
@@ -689,26 +744,4 @@ function drawCurve(curve: Curve): Graphics {
     ])
     .fill({ color });
   return graphics;
-}
-
-/**
- * The branch joining an open node to one of its children: out of the
- * parent's right side, down a trunk just before the child's column, and
- * into the child's left side.
- */
-function drawBranch(parent: PlacedNode, child: PlacedNode): Graphics {
-  const start = { x: parent.x + parent.width, y: parent.y + NODE_HEIGHT / 2 };
-  const end = { x: child.x, y: child.y + NODE_HEIGHT / 2 };
-  const trunk = child.x - 26;
-  const radius = Math.min(10, Math.abs(end.y - start.y) / 2);
-  const graphics = new Graphics().moveTo(start.x, start.y);
-  if (radius < 1) {
-    graphics.lineTo(end.x, end.y);
-  } else {
-    graphics
-      .arcTo(trunk, start.y, trunk, end.y, radius)
-      .arcTo(trunk, end.y, end.x, end.y, radius)
-      .lineTo(end.x, end.y);
-  }
-  return graphics.stroke({ width: 1.2, color: BRANCH_COLOR, cap: "round" });
 }
