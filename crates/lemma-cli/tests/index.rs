@@ -441,6 +441,41 @@ fn a_drawing_stays_free_of_the_refresh_warning() {
 }
 
 #[test]
+fn a_name_graph_finds_a_caller_in_a_constants_initializer() {
+    let scratch = tempfile::tempdir().unwrap();
+    write(
+        &scratch.path().join("src/layer.ts"),
+        "function send() {}\n\nexport const layer = make(() => { send(); });\n",
+    );
+    write(&scratch.path().join("mod.lm"), "module billing\n");
+    let indexing = lemma(scratch.path(), &["index"]);
+    assert!(indexing.status.success(), "{}", text(&indexing));
+
+    let output = lemma(
+        scratch.path(),
+        &[
+            "--json",
+            "graph",
+            "send",
+            "--direction",
+            "callers",
+            "--source",
+            "names",
+        ],
+    );
+
+    assert!(output.status.success(), "{}", text(&output));
+    let graph: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let labels: Vec<&str> = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["label"].as_str())
+        .collect();
+    assert_eq!(labels, ["send", "layer"]);
+}
+
+#[test]
 fn a_description_without_services_indexes_every_file_and_says_so() {
     let scratch = tempfile::tempdir().unwrap();
     code(scratch.path());

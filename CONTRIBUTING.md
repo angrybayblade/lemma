@@ -169,6 +169,9 @@ fn resolve(reference: &Reference, index: &SymbolIndex) -> Resolution {
 | decorator model | An assumed meaning for a decorator in a contract: that the decorated function runs its body with the same arguments | decorator mock, wrapper model |
 | context model | An assumed meaning for a context manager of a `with` in a contract: entering returns the manager, leaving has no other effect | context mock, scope model |
 | capture | A name a nested function reads from the functions around it, given an input by the contract | closure variable, free variable, upvalue |
+| cluster | A node of a map that holds others and can be opened: a repository, a service, a directory, a file | group, folder, container |
+| view | What a map shows for the clusters that are open: their nodes, and the relationships between them drawn between the nearest shown ends, counted | screen, layout, diagram |
+| chain | The end-to-end uses through a pinned node: what reaches it and what it reaches, step by step | path, flow, lineage |
 
 Extend this table when a new domain concept appears, in the same change that introduces it.
 

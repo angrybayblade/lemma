@@ -1,0 +1,17 @@
+[package]
+name = "lemma-map"
+description = "A workspace as nested clusters a person can open: repositories, services, operations, directories, files and functions, with the relationships between whatever is shown."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

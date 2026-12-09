@@ -14,6 +14,10 @@ use std::sync::Arc;
 use crate::functions::{Functions, Kind, NameId};
 use crate::handlers::{Definition, Lookup, RouteSite, helper_called_at, resolve};
 
+mod descend;
+
+pub use descend::{Descending, descend_links};
+
 /// A function or method in a repository, with the names its body mentions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
@@ -63,6 +67,9 @@ pub struct Route {
     /// it (`registerExecute(router, '/v1/execute')`) rather than declaring
     /// it: the helper is its handler.
     pub passed_to_helper: bool,
+    /// The definition serving it when a description names one, by its
+    /// qualified name: a declared operation's implementation.
+    pub implementation: Option<String>,
 }
 
 /// A call from code to an operation, found by inference.
@@ -131,9 +138,59 @@ pub enum Start {
     Reached {
         /// The repository.
         repository: String,
-        /// Each function's file and first line.
-        functions: Vec<(String, u32)>,
+        /// The functions.
+        functions: Vec<Given>,
     },
+}
+
+/// A definition a trace starts from, as its asker knows it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Given {
+    /// The file, relative to the repository root.
+    pub file: String,
+    /// Its first line, counting from 1.
+    pub line: u32,
+    /// Its qualified name: a class's, when a class is given, which a trace
+    /// reads as its methods.
+    pub name: String,
+}
+
+/// The functions `given` names: each one starting at its line, or, where
+/// none does (a class, which tracing does not read as a function), the
+/// methods of the class with its name in its file.
+fn given_indices(functions: &Functions, given: &[Given]) -> Vec<usize> {
+    let mut found = Vec::new();
+    for definition in given {
+        let Some(file) = functions.lookup(&definition.file) else {
+            continue;
+        };
+        let in_file = |index: &usize| functions.file(*index) == file;
+        let at_line: Vec<usize> = (0..functions.len())
+            .filter(in_file)
+            .filter(|index| functions.lines(*index).0 == definition.line)
+            .collect();
+        if at_line.is_empty() {
+            found.extend(members_of(functions, file, &definition.name));
+        }
+        found.extend(at_line);
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// The methods of the class `class` in `file`.
+fn members_of(functions: &Functions, file: NameId, class: &str) -> Vec<usize> {
+    let prefix = format!("{class}.");
+    (0..functions.len())
+        .filter(|index| functions.file(*index) == file)
+        .filter(|index| {
+            functions
+                .qualified_text(*index)
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| !rest.contains('.'))
+        })
+        .collect()
 }
 
 /// A node a link joins: a function in the first repository, or something
@@ -154,6 +211,20 @@ pub enum Node {
     },
     /// An affected operation or caller.
     Affected(Affected),
+    /// A function in another repository, reached going down: a route's
+    /// handler, or what it calls.
+    Code {
+        /// The repository.
+        repository: String,
+        /// The file, relative to the repository root.
+        file: String,
+        /// Its first line, counting from 1.
+        line: u32,
+        /// Its qualified name.
+        name: String,
+        /// What it is, as for [`Node::Function`].
+        kind: String,
+    },
 }
 
 /// One step of a trace: `user` uses `used`, directly or through calls
@@ -243,12 +314,16 @@ pub fn trace_links(
     calls: &mut CallsOf<'_>,
 ) -> (Vec<(usize, Affected)>, Vec<Link>) {
     let repositories = &mut tracing.repositories;
-    let mut tracer = Tracer::default();
-    tracer.pending.push_back(Step {
+    let first = Step {
         start: start.clone(),
         hops: 0,
         via: None,
-    });
+    };
+    let mut tracer = Tracer {
+        first: first.repository().to_owned(),
+        ..Tracer::default()
+    };
+    tracer.pending.push_back(first);
     // A round walks every pending step, then asks for the calls of the
     // operations it reached at once; their callers are the next round.
     loop {
@@ -338,10 +413,15 @@ enum Handler {
     /// A route outside functions: any function in its file, or the file's
     /// top-level code; `None` when no function is in the file.
     File(Option<NameId>),
+    /// A declared operation implemented by a class: its methods.
+    Members(Vec<usize>),
 }
 
 impl Handler {
     fn of(route: &Route, functions: &Functions, defined: &BTreeSet<NameId>) -> Self {
+        if let Some(handler) = declared_implementation(route, functions) {
+            return handler;
+        }
         if let Some(mentions) = &route.inline_mentions {
             let mut known: Vec<NameId> = mentions
                 .iter()
@@ -392,6 +472,11 @@ impl Handler {
                 .iter()
                 .copied()
                 .find(|index| functions.name(*index) == *name),
+            Self::Members(members) => walked
+                .order
+                .iter()
+                .copied()
+                .find(|index| members.contains(index)),
             Self::File(file) => {
                 let file = (*file)?;
                 walked
@@ -402,6 +487,21 @@ impl Handler {
             }
         }
     }
+}
+
+/// The definition a description names as the route's implementation: a
+/// function, or a class, which serves the route through its methods.
+fn declared_implementation(route: &Route, functions: &Functions) -> Option<Handler> {
+    let implementation = route.implementation.as_deref()?;
+    let file = functions.lookup(&route.file)?;
+    let function = (0..functions.len()).find(|index| {
+        functions.file(*index) == file && functions.qualified_text(*index) == implementation
+    });
+    if let Some(index) = function {
+        return Some(Handler::Definition(index));
+    }
+    let members = members_of(functions, file, implementation);
+    (!members.is_empty()).then_some(Handler::Members(members))
 }
 
 /// The definition a route's registration names, found with the resolver
@@ -475,6 +575,9 @@ struct Handled<'a> {
 /// What a trace has found so far, and where it has yet to look.
 #[derive(Default)]
 struct Tracer {
+    /// The repository the trace started in, whose functions are named as
+    /// its own.
+    first: String,
     /// Traced breadth first, so the first distance recorded is the shortest.
     affected: BTreeMap<Affected, usize>,
     links: BTreeSet<Link>,
@@ -512,12 +615,9 @@ impl Tracer {
         };
         self.affected.entry(operation.clone()).or_insert(step.hops);
         let used = if let Some(caller) = &step.via {
-            Node::Affected(caller.clone())
+            self.chain_to_caller(step.repository(), caller, handled)
         } else {
-            let functions = handled.functions;
-            self.links
-                .extend(handled.walked.chain(handled.handler, functions));
-            function_node(functions, handled.handler)
+            self.chain_in_first(handled)
         };
         self.links.insert(Link {
             user: Node::Affected(operation.clone()),
@@ -533,6 +633,50 @@ impl Tracer {
             name: route.operation.clone(),
             hops: step.hops,
         });
+    }
+
+    /// Records the functions between a reached handler and the function the
+    /// trace started from, and returns the handler's node.
+    fn chain_in_first(&mut self, handled: &Handled<'_>) -> Node {
+        let functions = handled.functions;
+        let node = |index: usize| function_node(functions, index);
+        self.links
+            .extend(handled.walked.chain(handled.handler, &node));
+        function_node(functions, handled.handler)
+    }
+
+    /// Records the functions between a reached handler and `caller`, the
+    /// function in `repository` a walk started from, and returns the
+    /// handler's node. They are kept, as they are in the first repository:
+    /// without them a route many calls away would sit as near the caller as
+    /// its own handler.
+    fn chain_to_caller(
+        &mut self,
+        repository: &str,
+        caller: &Affected,
+        handled: &Handled<'_>,
+    ) -> Node {
+        let walked = handled.walked;
+        let first = &self.first;
+        // The functions the walk started from stand for the caller.
+        let node = |index: usize| {
+            if walked.given.contains(&index) {
+                return Node::Affected(caller.clone());
+            }
+            node_in(handled.functions, repository, first, index)
+        };
+        self.links.extend(walked.chain(handled.handler, &node));
+        // A function reached through a name several functions share does
+        // not know which it came from; it mentions the caller's name.
+        let end = walked.chain_end(handled.handler);
+        if !walked.given.contains(&end) {
+            self.links.insert(Link {
+                user: node(end),
+                used: Node::Affected(caller.clone()),
+                kind: LinkKind::Name,
+            });
+        }
+        node(handled.handler)
     }
 
     /// Records the callers among `calls` of the operations a round reached,
@@ -578,6 +722,21 @@ fn function_node(functions: &Functions, index: usize) -> Node {
     }
 }
 
+/// The function at `index` of `repository`'s `functions`: as the first
+/// repository's functions are named, or as code elsewhere.
+fn node_in(functions: &Functions, repository: &str, first: &str, index: usize) -> Node {
+    if repository == first {
+        return function_node(functions, index);
+    }
+    Node::Code {
+        repository: repository.to_owned(),
+        file: functions.file_text(index).to_owned(),
+        line: functions.lines(index).0,
+        name: functions.qualified_text(index).to_owned(),
+        kind: functions.kind(index).as_str().to_owned(),
+    }
+}
+
 /// A repository to look for routes in, and how it was reached.
 struct Step {
     start: Start,
@@ -603,29 +762,22 @@ impl Step {
                     .iter()
                     .filter_map(|name| functions.lookup(name))
                     .collect();
-                let seeds = named.iter().map(|name| (*name, None)).collect();
-                let mut walked = Walked::from_names(functions, lookup, seeds, Vec::new());
-                // Functions named by the seed are reached themselves.
-                let reached =
-                    (0..functions.len()).filter(|index| named.contains(&functions.name(*index)));
-                for index in reached {
-                    walked.add(index, None, false);
-                }
-                walked
+                // Functions named by the seed are reached themselves, and a
+                // name only one of them has comes from it, so a chain from a
+                // handler runs back to the function the trace came in by.
+                let reached: Vec<usize> = (0..functions.len())
+                    .filter(|index| named.contains(&functions.name(*index)))
+                    .collect();
+                let seeds = named
+                    .iter()
+                    .map(|name| (*name, only_one_named(functions, &reached, *name)))
+                    .collect();
+                Walked::from_names(functions, lookup, seeds, reached)
             }
             Start::Reached {
                 functions: given, ..
             } => {
-                let given: Vec<(NameId, u32)> = given
-                    .iter()
-                    .filter_map(|(file, line)| Some((functions.lookup(file)?, *line)))
-                    .collect();
-                let given: Vec<usize> = (0..functions.len())
-                    .filter(|index| {
-                        let at = (functions.file(*index), functions.lines(*index).0);
-                        given.contains(&at)
-                    })
-                    .collect();
+                let given = given_indices(functions, given);
                 // The walk that found them may stop short of a route's
                 // handler (a constructor registered for a method's type), so
                 // it goes on by name from them.
@@ -638,6 +790,16 @@ impl Step {
             }
         }
     }
+}
+
+/// The one function among `candidates` named `name`; `None` when several are.
+fn only_one_named(functions: &Functions, candidates: &[usize], name: NameId) -> Option<usize> {
+    let mut named = candidates
+        .iter()
+        .copied()
+        .filter(|index| functions.name(*index) == name);
+    let first = named.next()?;
+    named.next().is_none().then_some(first)
 }
 
 /// The functions a walk reached, in order, each with the reached function
@@ -775,7 +937,20 @@ impl Walked {
     }
 
     /// The calls from `handler` down to a given function, as links.
-    fn chain(&self, handler: usize, functions: &Functions) -> Vec<Link> {
+    /// Where the chain from `handler` stops: a given function, or the first
+    /// with no recorded callee.
+    fn chain_end(&self, handler: usize) -> usize {
+        let mut current = handler;
+        while !self.given.contains(&current) {
+            let Some(&callee) = self.callee.get(&current) else {
+                break;
+            };
+            current = callee;
+        }
+        current
+    }
+
+    fn chain(&self, handler: usize, node: &dyn Fn(usize) -> Node) -> Vec<Link> {
         let mut links = Vec::new();
         let mut current = handler;
         while !self.given.contains(&current) {
@@ -788,8 +963,8 @@ impl Walked {
                 LinkKind::Name
             };
             links.push(Link {
-                user: function_node(functions, current),
-                used: function_node(functions, callee),
+                user: node(current),
+                used: node(callee),
                 kind,
             });
             current = callee;
@@ -868,6 +1043,10 @@ struct NameIndex {
     mentioner_ends: Vec<u32>,
     /// The functions mentioning each name, in index order.
     mentioners: Vec<u32>,
+    /// Where each name's definers end in `definers`.
+    definer_ends: Vec<u32>,
+    /// The functions defining each name, in index order.
+    definers: Vec<u32>,
     /// Functions holding a route's registration, whose names a walk does
     /// not follow on: what mentions a registration (a router collecting
     /// routes, a generator documenting them) reads the route, it does not
@@ -909,12 +1088,26 @@ impl NameIndex {
                 *slot += 1;
             }
         }
+        let (definer_ends, definers) = definers_of(functions);
         Self {
             definitions,
             mentioner_ends,
             mentioners,
+            definer_ends,
+            definers,
             registrations: BTreeSet::new(),
         }
+    }
+
+    /// The functions defining `name`, in index order.
+    fn definers(&self, name: NameId) -> &[u32] {
+        let name = name as usize;
+        let start = if name == 0 {
+            0
+        } else {
+            self.definer_ends[name - 1] as usize
+        };
+        &self.definers[start..self.definer_ends[name] as usize]
     }
 
     /// The functions mentioning `name`, in index order.
@@ -938,6 +1131,39 @@ impl NameIndex {
         let mentioning = self.mentioners(name).len();
         defining <= MAX_DEFINITIONS && mentioning <= MAX_MENTIONS
     }
+}
+
+/// For each name, where its definers end, and the functions defining each
+/// name in index order, those binding it among them: what a walk down looks
+/// a mentioned name up in.
+fn definers_of(functions: &Functions) -> (Vec<u32>, Vec<u32>) {
+    let defined = |index: usize| {
+        std::iter::once(functions.name(index)).chain(functions.binds(index).iter().copied())
+    };
+    let mut ends = vec![0u32; functions.name_count()];
+    for index in 0..functions.len() {
+        for name in defined(index) {
+            ends[name as usize] += 1;
+        }
+    }
+    let mut total = 0u32;
+    for end in &mut ends {
+        total += *end;
+        *end = total;
+    }
+    let mut next: Vec<u32> = std::iter::once(0)
+        .chain(ends.iter().copied())
+        .take(functions.name_count())
+        .collect();
+    let mut definers = vec![0u32; total as usize];
+    for index in 0..functions.len() {
+        for name in defined(index) {
+            let slot = &mut next[name as usize];
+            definers[*slot as usize] = u32::try_from(index).unwrap_or(u32::MAX);
+            *slot += 1;
+        }
+    }
+    (ends, definers)
 }
 
 /// The definitions that register `routes`: those whose code holds a route's
@@ -1043,6 +1269,7 @@ mod tests {
             source: Arc::from(""),
             inline_mentions: None,
             passed_to_helper: false,
+            implementation: None,
         }
     }
 
@@ -1160,7 +1387,11 @@ mod tests {
         let mut functions = |name: &str| Functions::from_functions(&fixture_functions(name));
         let start = Start::Reached {
             repository: "tools".to_owned(),
-            functions: vec![("handlers/execute.go".to_owned(), 1)],
+            functions: vec![Given {
+                file: "handlers/execute.go".to_owned(),
+                line: 1,
+                name: "Execute".to_owned(),
+            }],
         };
 
         let mut tracing = Tracing::default();
@@ -1204,6 +1435,70 @@ mod tests {
             used: gateway_handler,
             kind: LinkKind::Route,
         }));
+    }
+
+    #[test]
+    fn a_climb_keeps_the_functions_between_a_handler_and_the_caller_elsewhere() {
+        let mut functions = |name: &str| {
+            let mut found = fixture_functions(name);
+            if name == "gateway" {
+                found.push(function("api/server.ts", "serve", (1, 9), "handler(body)"));
+            }
+            Functions::from_functions(&found)
+        };
+        let mut routes = fixture_routes();
+        routes.retain(|route| route.service != "gateway");
+        routes.push(route(
+            "gateway",
+            "POST /v1/execute",
+            "api/server.ts",
+            2,
+            "case \"POST\":",
+        ));
+        let start = Start::Reached {
+            repository: "tools".to_owned(),
+            functions: vec![Given {
+                file: "handlers/execute.go".to_owned(),
+                line: 1,
+                name: "Execute".to_owned(),
+            }],
+        };
+
+        let (_, links) = trace_links(
+            &mut Tracing::default(),
+            &start,
+            &mut functions,
+            &routes,
+            &mut known_calls(&fixture_calls()),
+        );
+
+        let serve = Node::Code {
+            repository: "gateway".to_owned(),
+            file: "api/server.ts".to_owned(),
+            line: 1,
+            name: "serve".to_owned(),
+            kind: "function".to_owned(),
+        };
+        let caller = Node::Affected(Affected::Caller {
+            repository: "gateway".to_owned(),
+            location: "api/execute.ts::handler".to_owned(),
+            operation: "POST /execute".to_owned(),
+        });
+        let route_to_serve = Link {
+            user: Node::Affected(Affected::Operation {
+                service: "gateway".to_owned(),
+                operation: "POST /v1/execute".to_owned(),
+            }),
+            used: serve.clone(),
+            kind: LinkKind::Route,
+        };
+        let serve_to_caller = Link {
+            user: serve,
+            used: caller,
+            kind: LinkKind::Name,
+        };
+        assert!(links.contains(&route_to_serve), "{links:#?}");
+        assert!(links.contains(&serve_to_caller), "{links:#?}");
     }
 
     #[test]

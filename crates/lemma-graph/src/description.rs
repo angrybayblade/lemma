@@ -11,6 +11,7 @@ use globset::Glob;
 use lemma_logic::Engine;
 
 use crate::GraphError;
+use crate::address::Address;
 use crate::check::{
     self, BASE, CheckOptions, Finding, HEAD, InferredLink, LinkList, NotChecked, Repo, Report,
     Severity,
@@ -45,6 +46,10 @@ pub struct DescriptionReport {
     pub candidates: Vec<Candidate>,
     /// Every link, declared and inferred.
     pub link_list: Option<LinkList>,
+    /// Every operation the descriptions declare by name rather than read
+    /// from a document, with the code it is: what a link's ends are made of.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub declared_operations: Vec<DeclaredOperation>,
     /// The rows of each derived relation asked for.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub relations: BTreeMap<String, Vec<Vec<String>>>,
@@ -55,6 +60,20 @@ pub struct DescriptionReport {
     /// code to be read at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub looked_at: Option<LookedAt>,
+}
+
+/// An operation a description declares by name, such as a function another
+/// service invokes, with the code it is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub struct DeclaredOperation {
+    /// As links name it: `#repository:services.service.operation`.
+    pub address: String,
+    /// Where it is in code: `file:Symbol`, the file relative to its
+    /// repository.
+    pub code: String,
+    /// Whether its service calls it (a `client operation`) rather than
+    /// provides it.
+    pub is_client: bool,
 }
 
 /// What a run read, and the requests it saw and could not read. No finding
@@ -166,11 +185,46 @@ pub fn verify_description<E: Engine>(
     Ok(DescriptionReport {
         findings,
         candidates: outside.candidates,
+        declared_operations: declared_operations(&repos),
         link_list,
         relations,
         not_checked,
         looked_at,
     })
+}
+
+/// Each operation the repositories' descriptions declare by name, at the
+/// head, in the order of their addresses.
+fn declared_operations(repos: &BTreeMap<String, Repo>) -> Vec<DeclaredOperation> {
+    let mut declared = Vec::new();
+    for (repository, repo) in repos {
+        let local = repo.files[HEAD]
+            .services
+            .iter()
+            .filter(|(service, _)| !service.starts_with('#'));
+        for (service, described) in local {
+            declared.extend(
+                described
+                    .exports
+                    .operations
+                    .iter()
+                    .map(|(name, operation)| {
+                        let address = Address {
+                            repository: (repository != check::SELF).then(|| repository.clone()),
+                            service: service.clone(),
+                            operation: name.clone(),
+                        };
+                        DeclaredOperation {
+                            address: address.to_string(),
+                            code: operation.path.clone(),
+                            is_client: operation.is_client,
+                        }
+                    }),
+            );
+        }
+    }
+    declared.sort();
+    declared
 }
 
 /// What `report`'s run read, from the relations asked of it.

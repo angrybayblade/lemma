@@ -6,6 +6,13 @@
 //! repository, found by whoever asks (a language server, say). The rest is
 //! inference over the system the workspace description composes, as
 //! `lemma check` traces what a break affects.
+//!
+//! A trace can also go down: from the symbol and what it calls, to the
+//! operations their code calls, to the code serving those in other
+//! repositories, and on (see [`TracedSystem::descend`]). Both ways follow
+//! the links descriptions declare as well as the calls inference finds: a
+//! declared operation is served by its implementation, and a link is a call
+//! from the client's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,6 +22,7 @@ use lemma_logic::Engine;
 use lemma_model::{GraphNode, Use};
 
 use crate::GraphError;
+use crate::address::Address;
 use crate::affects::{self, Code, Walkable};
 use crate::check::{self, CheckOptions, HEAD, Repo};
 use crate::config::LemmaFile;
@@ -33,6 +41,8 @@ pub struct Reached {
     pub file: String,
     /// Its first line, counting from 1.
     pub line: u32,
+    /// Its qualified name: a class is traced through its methods.
+    pub name: String,
 }
 
 /// What a trace through the system adds to a graph: operations and code in
@@ -118,6 +128,17 @@ fn step(relationship: &Use, at: usize, calls: usize) -> Option<usize> {
     (at < calls).then_some(at)
 }
 
+/// Where a descent starts.
+#[derive(Debug, Clone, Copy)]
+pub struct DescentStart<'a> {
+    /// The root of the index the functions are in.
+    pub index_root: &'a Path,
+    /// The traced symbol, and what it calls in its repository.
+    pub reached: &'a [Reached],
+    /// How many operations to cross.
+    pub across: usize,
+}
+
 /// Where a trace keeps what it reads between runs.
 pub struct TraceCaches<'a> {
     /// Clones of `git` sources and worktrees.
@@ -180,6 +201,11 @@ pub struct TracedSystem {
     routes: Vec<impact::Route>,
     /// Calls fetched for the operations traces reached.
     known: affects::KnownCalls,
+    /// Calls the links descriptions declare stand for: from each client
+    /// operation's implementation to the operation it links to.
+    declared_calls: Vec<impact::Call>,
+    /// The service serving each operation, declared ones among them.
+    services: BTreeMap<String, String>,
     /// The functions of the repositories traces reached, indexed.
     tracing: impact::Tracing,
 }
@@ -201,13 +227,30 @@ impl TracedSystem {
             warm: Some(&warm),
         };
         let walkable = current_inference(&repos, engine, &reads)?;
-        let routes = affects::read_routes(&walkable.routes, &repos)?;
+        let mut routes = affects::read_routes(&walkable.routes, &repos)?;
+        let declared = declared_operations(&repos);
+        let declared_calls = declared_calls(&repos, &declared)?;
+        let mut services = walkable.services.clone();
+        for operation in &declared {
+            services.insert(
+                operation.route.operation.clone(),
+                operation.route.service.clone(),
+            );
+        }
+        routes.extend(
+            declared
+                .into_iter()
+                .filter(|operation| !operation.is_client)
+                .map(|operation| operation.route),
+        );
         Ok(Self {
             workspace: workspace.to_path_buf(),
             repos,
             walkable,
             routes,
             known: affects::KnownCalls::default(),
+            declared_calls,
+            services,
             tracing: impact::Tracing::default(),
         })
     }
@@ -234,27 +277,147 @@ impl TracedSystem {
                 ..SystemTrace::default()
             });
         };
-        let in_repository = |file: &str| join(&offset, file);
         let start = Start::Reached {
             repository,
-            functions: reached
-                .iter()
-                .map(|function| (in_repository(&function.file), function.line))
-                .collect(),
+            functions: given(reached, &offset),
         };
         let links = self.links_from(&start, caches, engine)?;
-        let reached_ids: BTreeMap<(String, u32), &str> = reached
-            .iter()
-            .map(|function| {
-                (
-                    (in_repository(&function.file), function.line),
-                    function.node.as_str(),
-                )
-            })
-            .collect();
-        Ok(to_graph(&links, &reached_ids, &offset))
+        Ok(to_graph(&links, &reached_ids(reached, &offset), &offset))
     }
 
+    /// Descends from `from`'s functions (the traced symbol and what it
+    /// calls in its repository): to the operations their code calls, the
+    /// code serving those, and on, crossing at most `from.across`
+    /// operations. Asks once for every call the system
+    /// makes, which a long-lived process keeps for the next descent.
+    pub fn descend<E: Engine>(
+        &mut self,
+        from: &DescentStart<'_>,
+        caches: &TraceCaches<'_>,
+        engine: &E,
+    ) -> Result<SystemTrace, GraphError> {
+        let DescentStart {
+            index_root,
+            reached,
+            across,
+        } = *from;
+        let Some((repository, offset)) = owning_repository(&self.repos, index_root) else {
+            let note = format!(
+                "{} is not inside any repository {} composes",
+                index_root.display(),
+                self.workspace.display()
+            );
+            return Ok(SystemTrace {
+                notes: vec![note],
+                ..SystemTrace::default()
+            });
+        };
+        let start = Start::Reached {
+            repository,
+            functions: given(reached, &offset),
+        };
+        let calls = self.every_call(caches, engine)?;
+        let reading = affects::CodeReading {
+            facts: caches.facts,
+            listings: &verification_reads(caches).listings(),
+        };
+        let mut code = Code::new(&self.repos, &reading);
+        let mut functions = |name: &str| code.functions(name);
+        let descending = impact::Descending {
+            routes: &self.routes,
+            calls: &calls,
+            services: &self.services,
+            across,
+        };
+        let links = impact::descend_links(&mut self.tracing, &start, &mut functions, &descending);
+        if let Some(error) = code.into_failure() {
+            return Err(error);
+        }
+        Ok(to_graph(&links, &reached_ids(reached, &offset), &offset))
+    }
+
+    /// Every call the system's code makes: inference's, fetched for every
+    /// operation the first time, and the declared links'.
+    fn every_call<E: Engine>(
+        &mut self,
+        caches: &TraceCaches<'_>,
+        engine: &E,
+    ) -> Result<Vec<impact::Call>, GraphError> {
+        let warm = verification_reads(caches);
+        let listings = warm.listings();
+        let reads = check::VerificationReads {
+            facts: caches.facts,
+            listings: &listings,
+            warm: Some(&warm),
+        };
+        let walkable = &self.walkable;
+        let mut fetch = |operations: &BTreeSet<String>| {
+            check::fetch_calls(walkable.partial.as_ref(), operations, engine, &reads)
+        };
+        let mut source = affects::CallSource {
+            walkable,
+            fetch: &mut fetch,
+        };
+        let operations: BTreeSet<String> = walkable.services.keys().cloned().collect();
+        let mut calls = self.known.of(&operations, &mut source);
+        if let Some(error) = self.known.failure.take() {
+            return Err(error);
+        }
+        calls.extend(self.declared_calls.iter().cloned());
+        Ok(calls)
+    }
+}
+
+/// The reached functions as a trace is given them, their files relative to
+/// the repository root.
+fn given(reached: &[Reached], offset: &str) -> Vec<impact::Given> {
+    reached
+        .iter()
+        .map(|function| impact::Given {
+            file: join(offset, &function.file),
+            line: function.line,
+            name: function.name.clone(),
+        })
+        .collect()
+}
+
+/// The node ids the asker's graph gave the reached functions, which links
+/// to them keep.
+#[derive(Debug, Default)]
+struct ReachedIds<'a> {
+    /// By file in the repository and first line.
+    by_line: BTreeMap<(String, u32), &'a str>,
+    /// By file and qualified name, for a class: a trace reads it as its
+    /// methods, which then stand for it.
+    by_name: BTreeMap<(String, String), &'a str>,
+}
+
+impl<'a> ReachedIds<'a> {
+    /// The id of the reached function at `file` and `line`, or of the
+    /// reached class whose method `name` is.
+    fn of(&self, file: &str, line: u32, name: &str) -> Option<&'a str> {
+        if let Some(id) = self.by_line.get(&(file.to_owned(), line)) {
+            return Some(id);
+        }
+        let (class, _) = name.rsplit_once('.')?;
+        self.by_name
+            .get(&(file.to_owned(), class.to_owned()))
+            .copied()
+    }
+}
+
+fn reached_ids<'a>(reached: &'a [Reached], offset: &str) -> ReachedIds<'a> {
+    let mut ids = ReachedIds::default();
+    for function in reached {
+        let file = join(offset, &function.file);
+        let id = function.node.as_str();
+        ids.by_line.insert((file.clone(), function.line), id);
+        ids.by_name.insert((file, function.name.clone()), id);
+    }
+    ids
+}
+
+impl TracedSystem {
     /// The links a trace from `start` follows, fetching the functions and
     /// calls no earlier trace did.
     fn links_from<E: Engine>(
@@ -286,7 +449,15 @@ impl TracedSystem {
             fetch: &mut fetch,
         };
         let known = &mut self.known;
-        let mut calls = |operations: &BTreeSet<String>| known.of(operations, &mut source);
+        let declared = &self.declared_calls;
+        let mut calls = |operations: &BTreeSet<String>| {
+            let mut found = known.of(operations, &mut source);
+            let linked = declared
+                .iter()
+                .filter(|call| operations.contains(&call.operation));
+            found.extend(linked.cloned());
+            found
+        };
         let (_, links) = impact::trace_links(
             &mut self.tracing,
             start,
@@ -299,6 +470,94 @@ impl TracedSystem {
         }
         Ok(links)
     }
+}
+
+/// An operation a description declares by name, as the route serving it:
+/// its implementation is its handler, and its address is its name.
+struct DeclaredOperation {
+    route: impact::Route,
+    /// Whether its service calls it rather than serves it.
+    is_client: bool,
+}
+
+/// Every operation the repositories' descriptions declare, at the head.
+fn declared_operations(repos: &BTreeMap<String, Repo>) -> Vec<DeclaredOperation> {
+    repos
+        .iter()
+        .flat_map(|(repository, repo)| {
+            repo.files[HEAD]
+                .services
+                .iter()
+                .filter(|(service, _)| !service.starts_with('#'))
+                .flat_map(move |(service, described)| {
+                    declared_in(repository, service, &described.exports.operations)
+                })
+        })
+        .collect()
+}
+
+/// The operations one service declares, each with code (`file:Symbol`).
+fn declared_in(
+    repository: &str,
+    service: &str,
+    operations: &BTreeMap<String, crate::config::Operation>,
+) -> Vec<DeclaredOperation> {
+    operations
+        .iter()
+        .filter_map(|(name, operation)| {
+            let (file, implementation) = operation.path.split_once(':')?;
+            // Addresses as declared links name them, every end with its
+            // repository.
+            let address = Address {
+                repository: Some(repository.to_owned()),
+                service: service.to_owned(),
+                operation: name.clone(),
+            };
+            Some(DeclaredOperation {
+                route: impact::Route {
+                    repository: repository.to_owned(),
+                    operation: address.to_string(),
+                    service: format!("{repository}:{service}"),
+                    file: file.to_owned(),
+                    line: 0,
+                    handler_names: Vec::new(),
+                    template: None,
+                    source: Arc::from(""),
+                    inline_mentions: None,
+                    passed_to_helper: false,
+                    implementation: Some(implementation.to_owned()),
+                },
+                is_client: operation.is_client,
+            })
+        })
+        .collect()
+}
+
+/// Each declared link as a call: from its client operation's implementation
+/// to the operation it links to. A link whose client operation is not
+/// declared with code is left out.
+fn declared_calls(
+    repos: &BTreeMap<String, Repo>,
+    declared: &[DeclaredOperation],
+) -> Result<Vec<impact::Call>, GraphError> {
+    let clients: BTreeMap<&str, &impact::Route> = declared
+        .iter()
+        .filter(|operation| operation.is_client)
+        .map(|operation| (operation.route.operation.as_str(), &operation.route))
+        .collect();
+    let links = check::collect_links(repos)?;
+    Ok(links
+        .iter()
+        .filter_map(|link| {
+            let client = clients.get(link.caller.to_string().as_str())?;
+            Some(impact::Call {
+                repository: client.repository.clone(),
+                file: client.file.clone(),
+                function: client.implementation.clone(),
+                operation: link.provider.to_string(),
+            })
+        })
+        .collect())
 }
 
 /// What verification keeps of its reads: a long-lived process's, shared by
@@ -415,7 +674,7 @@ fn current_inference<E: Engine>(
 
 /// The links as graph nodes and relationships. A reached function keeps
 /// the id it has in the caller's graph.
-fn to_graph(links: &[Link], reached: &BTreeMap<(String, u32), &str>, offset: &str) -> SystemTrace {
+fn to_graph(links: &[Link], reached: &ReachedIds<'_>, offset: &str) -> SystemTrace {
     let mut trace = SystemTrace::default();
     for link in links {
         let from = node_id(&link.user, reached, offset, &mut trace);
@@ -431,20 +690,24 @@ fn to_graph(links: &[Link], reached: &BTreeMap<(String, u32), &str>, offset: &st
 }
 
 /// A link's node as a graph node id, adding the node if it is new.
-fn node_id(
-    node: &Node,
-    reached: &BTreeMap<(String, u32), &str>,
-    offset: &str,
-    trace: &mut SystemTrace,
-) -> String {
+fn node_id(node: &Node, reached: &ReachedIds<'_>, offset: &str, trace: &mut SystemTrace) -> String {
     let graph_node = match node {
-        Node::Function { file, line, .. } => {
-            if let Some(id) = reached.get(&(file.clone(), *line)) {
-                return (*id).to_owned();
+        Node::Function {
+            file, line, name, ..
+        } => {
+            if let Some(id) = reached.of(file, *line, name) {
+                return id.to_owned();
             }
             function_node(node, offset)
         }
         Node::Affected(affected) => affected_node(affected),
+        Node::Code {
+            repository,
+            file,
+            line,
+            name,
+            kind,
+        } => code_node(repository, file, *line, name, kind),
     };
     let id = graph_node.id.clone();
     if !trace.nodes.iter().any(|existing| existing.id == id) {
@@ -483,6 +746,23 @@ fn function_node(node: &Node, offset: &str) -> GraphNode {
         kind: if kind.is_empty() { "code" } else { kind }.to_owned(),
         path: Some(relative.to_owned()),
         line: Some(*line),
+    }
+}
+
+/// A function in another repository, reached going down. Its id is the one
+/// calling code found there gets, so the two meet in one node.
+fn code_node(repository: &str, file: &str, line: u32, name: &str, kind: &str) -> GraphNode {
+    let (label, location) = if kind.is_empty() {
+        (format!("{file} (top level)"), file.to_owned())
+    } else {
+        (name.to_owned(), format!("{file}::{name}"))
+    };
+    GraphNode {
+        id: format!("code:{repository}:{location}"),
+        label,
+        kind: if kind.is_empty() { "code" } else { kind }.to_owned(),
+        path: Some(format!("{repository}:{file}")),
+        line: Some(line),
     }
 }
 
@@ -550,7 +830,10 @@ mod tests {
                 kind: LinkKind::Call,
             },
         ];
-        let reached = BTreeMap::from([(("api/charges.go".to_owned(), 12), "symbol:7")]);
+        let reached = ReachedIds {
+            by_line: BTreeMap::from([(("api/charges.go".to_owned(), 12), "symbol:7")]),
+            by_name: BTreeMap::new(),
+        };
 
         let trace = to_graph(&links, &reached, "");
 

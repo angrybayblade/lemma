@@ -2505,7 +2505,7 @@ fn split_unchecked_links(
 
 /// Every link in every repository's `graph` at head, with addresses made
 /// absolute (each names its repository).
-fn collect_links(repos: &BTreeMap<String, Repo>) -> Result<BTreeSet<Link>, GraphError> {
+pub(crate) fn collect_links(repos: &BTreeMap<String, Repo>) -> Result<BTreeSet<Link>, GraphError> {
     let mut links = BTreeSet::new();
     for (name, repo) in repos {
         for text in &repo.files[HEAD].graph.links {

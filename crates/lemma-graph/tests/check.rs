@@ -254,6 +254,166 @@ fn a_caller_anchored_at_a_method_nothing_calls_is_warned_about() {
     );
 }
 
+#[test]
+fn verify_lists_each_declared_operation_with_its_code() {
+    let workspace = system(CALLER_GO);
+    let options = CheckOptions {
+        pins: std::collections::BTreeMap::new(),
+        change: None,
+        level: None,
+        cache: workspace.path().join("cache"),
+        cloning: lemma_graph::repos::Cloning::Allowed,
+        explain: false,
+        relations: Vec::new(),
+        facts_cache: None,
+        evaluation: lemma_verify::Evaluation::Full,
+        list_links: true,
+        run_checkers: false,
+        runs_base_checkers: false,
+        evaluates_behaviors: true,
+        select: None,
+        warm: None,
+        environment: None,
+        runtime: None,
+    };
+
+    let report = lemma_graph::description::verify_description(
+        &workspace.path().join("mod.lm"),
+        &options,
+        &ReferenceEngine,
+        &mut FakeReferences,
+    )
+    .unwrap();
+
+    let declared: Vec<(&str, &str, bool)> = report
+        .declared_operations
+        .iter()
+        .map(|operation| {
+            (
+                operation.address.as_str(),
+                operation.code.as_str(),
+                operation.is_client,
+            )
+        })
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            (
+                "#caller:services.web.create_charge",
+                "client/charges.go:Charges.Create",
+                true
+            ),
+            (
+                "#provider:services.api.create_charge",
+                "charges.py:create_charge",
+                false
+            ),
+        ]
+    );
+}
+
+/// The system traced from one function, up or down, through its links.
+fn traced(
+    workspace: &Path,
+    repository: &str,
+    function: (&str, u32, &str),
+    descends: bool,
+) -> Vec<(String, String, String)> {
+    let caches = lemma_graph::TraceCaches {
+        clones: &workspace.join("cache"),
+        facts: None,
+        warm: None,
+    };
+    let mut system =
+        lemma_graph::TracedSystem::read(&workspace.join("mod.lm"), &caches, &ReferenceEngine)
+            .unwrap();
+    let reached = [lemma_graph::Reached {
+        node: "symbol:start".to_owned(),
+        file: function.0.to_owned(),
+        line: function.1,
+        name: function.2.to_owned(),
+    }];
+    let index_root = workspace.join(repository);
+    let trace = if descends {
+        let from = lemma_graph::DescentStart {
+            index_root: &index_root,
+            reached: &reached,
+            across: 1,
+        };
+        system.descend(&from, &caches, &ReferenceEngine).unwrap()
+    } else {
+        system
+            .trace(&index_root, &reached, &caches, &ReferenceEngine)
+            .unwrap()
+    };
+    let mut uses: Vec<(String, String, String)> = trace
+        .relationships
+        .into_iter()
+        .map(|used| (used.from, used.to, used.source))
+        .collect();
+    uses.sort();
+    uses
+}
+
+#[test]
+fn a_descent_follows_a_declared_link_to_the_providers_implementation() {
+    let workspace = system(CALLER_GO);
+
+    let uses = traced(
+        workspace.path(),
+        "caller",
+        ("client/charges.go", 14, "Charges.Create"),
+        true,
+    );
+
+    let operation = "operation:#provider:api #provider:services.api.create_charge";
+    assert_eq!(
+        uses,
+        [
+            (
+                operation.to_owned(),
+                "code:#provider:charges.py::create_charge".to_owned(),
+                "route".to_owned()
+            ),
+            (
+                "symbol:start".to_owned(),
+                operation.to_owned(),
+                "call".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_climb_follows_a_declared_link_to_the_clients_implementation() {
+    let workspace = system(CALLER_GO);
+
+    let uses = traced(
+        workspace.path(),
+        "provider",
+        ("charges.py", 1, "create_charge"),
+        false,
+    );
+
+    let operation = "operation:#provider:api #provider:services.api.create_charge";
+    assert_eq!(
+        uses,
+        [
+            (
+                "code:#caller:client/charges.go::Charges.Create".to_owned(),
+                operation.to_owned(),
+                "call".to_owned()
+            ),
+            (
+                operation.to_owned(),
+                "symbol:start".to_owned(),
+                "route".to_owned()
+            ),
+        ]
+    );
+}
+
 /// A provider documenting its operations without `operationId`s, and a
 /// caller whose links name them by method and path, `route` among them.
 fn routed_system(route: &str) -> tempfile::TempDir {

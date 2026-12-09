@@ -18,6 +18,7 @@ mod duration;
 mod engine;
 mod history;
 mod logging;
+mod map;
 mod mcp;
 mod output;
 mod runtime;
@@ -69,6 +70,13 @@ fn main() -> ExitCode {
             providers_file: cli.providers.clone(),
         };
         return verify::run(args, &lsp, !cli.in_own_process, cli.json);
+    }
+    if let Command::Map(args) = &cli.command {
+        let lsp = check::LanguageServers {
+            asks_daemon: !cli.no_daemon && !daemon_disabled_by_environment(),
+            providers_file: cli.providers.clone(),
+        };
+        return map::run(args, &lsp);
     }
     if let Command::Check(args) = &cli.command {
         let asks_daemon = !cli.no_daemon && !daemon_disabled_by_environment();

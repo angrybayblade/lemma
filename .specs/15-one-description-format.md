@@ -92,7 +92,7 @@ A description in which no service names its code, such as one service that is on
 Two behaviours need care, because a `mod.lm` is not one self-contained file:
 
 - **The exports fingerprint.** `export_sources` holds a hash of the lowered description and the snapshot, so unchanged exports are not rebuilt. A root module can import others, and hashing the lowered form already covers what they contribute, so an edit to an imported module rebuilds exports. A test holds this. If sentry has landed, its answer fingerprint needs the same treatment.
-- **A description that does not type-check.** A refresh that fails keeps the last good exports, so a half-edited file does not stop navigation. A half-edited `mod.lm` is far more likely to be temporarily invalid, so a failed refresh says so: a query prints a warning before its answer. JSON output and `lemma graph --format dot` or `mermaid` have no place for a note, so there the warning goes to the log. `lemma graph` run from a workspace follows callers across it unasked, and a failure there becomes a note on the graph. With `--workspace` it is still an error.
+- **A description that does not type-check.** A refresh that fails keeps the last good exports, so a half-edited file does not stop navigation. A half-edited `mod.lm` is far more likely to be temporarily invalid, so a failed refresh says so: a query prints a warning before its answer. JSON output and `lemma graph --format dot` or `mermaid` have no place for a note, so there the warning goes to the log. `lemma graph` run from a workspace follows uses across it unasked, and a failure there becomes a note on the graph. With `--workspace` it is still an error.
 
 ### 2. A removed operation stays a finding
 

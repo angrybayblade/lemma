@@ -259,6 +259,7 @@ The same shape as `refs`, with `outcome.implementations` holding entries like `d
 | `candidates[]` | Suspected gaps in the description ([Candidates](verify.md#candidates)): the kind, the directory left out as `#repo:directory`, how many `files` there write described paths, how many `operations` including it would add calls of, and each place with its `file`, `line`, `method` (`*` when the code shows none) and `path`. Always present; empty when there are none. A `client_without_callers` candidate is about a client instead: `location` names it, `files` counts the files holding its functions, `operations` the operations they request, and `places` is empty. |
 | `looked_at` | What the run read ([What was looked at](verify.md#what-was-looked-at)). Absent when the description is too wrong for the code to be read. |
 | `link_list` | Every link, declared and inferred; `null` when a description too broken to read stopped inference. |
+| `declared_operations` | Every operation a description declares by name rather than reads from a document, such as a function another service invokes: its `address` as links name it (`#repo:services.service.operation`), its `code` (`file:Symbol`, the file relative to its repository) and `is_client`, whether its service calls it rather than provides it. Absent when there are none. |
 | `relations` | With `--relation`: the rows of each relation. Absent otherwise. |
 | `not_checked` | Repositories that are not cloned. Absent when empty. |
 

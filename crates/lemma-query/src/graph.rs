@@ -864,7 +864,9 @@ fn unreadable(symbol: &StoredSymbol) -> Found {
 struct NameNeighbours {
     catalog: Catalog,
     /// Every symbol that can call, with the names its body mentions; read
-    /// when first needed.
+    /// when first needed. A constant or variable can: its initializer runs,
+    /// and code often calls through one, such as a service layer built from
+    /// anonymous functions.
     mentions: Option<Vec<(StoredSymbol, Mentions)>>,
 }
 
@@ -887,7 +889,10 @@ impl NameNeighbours {
                 .filter(|symbol| {
                     matches!(
                         symbol.symbol.kind,
-                        SymbolKind::Function | SymbolKind::Method
+                        SymbolKind::Function
+                            | SymbolKind::Method
+                            | SymbolKind::Constant
+                            | SymbolKind::Variable
                     )
                 })
                 .cloned()

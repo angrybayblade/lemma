@@ -62,7 +62,17 @@ pub(crate) fn run(
 }
 
 fn verify(args: &VerifyArgs, lsp: &LanguageServers) -> anyhow::Result<DescriptionReport> {
-    let directory = entry_directory(&args.module);
+    describe(&args.module, args.relations.clone(), lsp)
+}
+
+/// Compares the description at `module` with its code in this process,
+/// with the rows of `relations` in the report.
+pub(crate) fn describe(
+    module: &Path,
+    relations: Vec<String>,
+    lsp: &LanguageServers,
+) -> anyhow::Result<DescriptionReport> {
+    let directory = entry_directory(module);
     let options = CheckOptions {
         pins: BTreeMap::new(),
         change: None,
@@ -70,7 +80,7 @@ fn verify(args: &VerifyArgs, lsp: &LanguageServers) -> anyhow::Result<Descriptio
         cache: lemma_graph::repos::cache_directory(),
         cloning: crate::cloning::permitted(false, directory)?,
         explain: false,
-        relations: args.relations.clone(),
+        relations,
         facts_cache: facts_cache(),
         evaluation: lemma_verify::Evaluation::Full,
         list_links: true,
@@ -86,9 +96,9 @@ fn verify(args: &VerifyArgs, lsp: &LanguageServers) -> anyhow::Result<Descriptio
     };
     let mut references = CheckReferences::new(lsp.asks_daemon, lsp.providers_file.clone());
     let report = if let Ok(souffle) = SouffleEngine::find() {
-        verify_description(&args.module, &options, &souffle, &mut references)?
+        verify_description(module, &options, &souffle, &mut references)?
     } else {
-        verify_description(&args.module, &options, &ReferenceEngine, &mut references)?
+        verify_description(module, &options, &ReferenceEngine, &mut references)?
     };
     Ok(report)
 }

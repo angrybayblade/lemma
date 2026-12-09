@@ -119,6 +119,13 @@ pub(crate) enum Command {
     /// Check that a description still matches the code: its configuration
     /// and its links, at one snapshot. Exits 4 if a finding is an error.
     Verify(VerifyArgs),
+    /// Serve a workspace as a map to open in a browser: its repositories,
+    /// services, operations and code as nested clusters, and the calls and
+    /// imports between whatever is shown. Experimental.
+    ///
+    /// Reads the workspace as `lemma verify` does, then serves until
+    /// stopped.
+    Map(MapArgs),
     /// Check the links between operations declared in composable
     /// descriptions: that each link persists, and that both sides'
     /// request and response schemas agree.
@@ -233,6 +240,16 @@ pub(crate) struct LanguageServerArgs {
     /// Default: Soufflé if it is installed, otherwise the reference engine.
     #[arg(long)]
     pub engine: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct MapArgs {
+    /// The entry module: a workspace maps every repository it composes.
+    #[arg(default_value = "mod.lm")]
+    pub module: PathBuf,
+    /// The port to serve on, on this machine only.
+    #[arg(long, default_value_t = 7700)]
+    pub port: u16,
 }
 
 #[derive(Args)]
@@ -438,16 +455,17 @@ pub(crate) struct GraphArgs {
     /// `function,method` for the calls without the fields and types used.
     #[arg(long, value_delimiter = ',', value_name = "KINDS")]
     pub only: Vec<SymbolKind>,
-    /// A workspace description: follow callers out of the repository too,
-    /// through the operations their handlers serve to the code in other
-    /// repositories that calls them, and on up. Runs inference over the
+    /// A workspace description: follow uses out of the repository too. Up,
+    /// through the operations the callers' handlers serve to the code in
+    /// other repositories that calls them; down, through the operations the
+    /// callees' code calls to the code serving them. Runs inference over the
     /// whole system, so it takes as long as `lemma check`.
     #[arg(long)]
     pub workspace: Option<PathBuf>,
-    /// Across a workspace, how many calls from other code to follow: 1
-    /// stops at the code calling the operations the handlers serve; each
-    /// more goes on through that code to its own operations and their
-    /// callers.
+    /// Across a workspace, how many operations to cross: 1 stops at the
+    /// code calling the operations the handlers serve (up), or serving the
+    /// operations the callees call (down); each more goes on through that
+    /// code to its own operations.
     #[arg(long, default_value_t = 1, value_name = "CALLS")]
     pub across: usize,
     #[command(flatten)]
